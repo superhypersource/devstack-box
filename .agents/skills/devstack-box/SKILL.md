@@ -1,11 +1,12 @@
 ---
+
 name: devstack-box
 description: >-
-  Generate modular Docker Compose and VS Code DevContainer environments, plan tech stacks
-  from natural-language ideas, scan local folders or GitHub repos into containers, launch
-  the DevStack Browser Studio UI, or create white-labeled Business-in-a-Box stacks
-  (clinic-box, dukaan-box, coaching-box). Use whenever the user asks to containerize a repo,
-  scaffold a full-stack/AI dev environment, or create a turnkey business stack.
+Generate modular Docker Compose and VS Code DevContainer environments, plan tech stacks
+from natural-language ideas, scan local folders or GitHub repos into containers, launch
+the DevStack Browser Studio UI, or create white-labeled Business-in-a-Box stacks
+(clinic-box, dukaan-box, coaching-box). Use whenever the user asks to containerize a repo,
+scaffold a full-stack/AI dev environment, or create a turnkey business stack.
 ---
 
 # DevStack Box Workflow

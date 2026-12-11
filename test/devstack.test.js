@@ -1,20 +1,20 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn } from "node:child_process";
+import test from "node:test";
 import { promisify } from "node:util";
 
 import { PRESETS } from "../src/catalog.js";
-import { generateStackFiles } from "../src/generators.js";
 import { parseArgs } from "../src/cli.js";
+import { generateStackFiles } from "../src/generators.js";
+import { handleMcpMessage } from "../src/mcp.js";
+import { generateBusinessPackFiles } from "../src/packs.js";
 import { planStackFromIdea } from "../src/planner.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
-import { generateBusinessPackFiles } from "../src/packs.js";
-import { handleMcpMessage } from "../src/mcp.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve("bin/devstack.js");
@@ -72,7 +72,7 @@ test("generateStackFiles rejects empty selection and invalid project names", () 
         database: "none",
         ai: "none",
       }),
-    /Select at least one component/
+    /Select at least one component/,
   );
 
   assert.throws(
@@ -81,7 +81,7 @@ test("generateStackFiles rejects empty selection and invalid project names", () 
         projectName: "bad name!",
         frontend: "bootstrap",
       }),
-    /Invalid project name/
+    /Invalid project name/,
   );
 });
 
@@ -143,7 +143,7 @@ test("CLI --list and --preset generate runnable project on disk", async () => {
         "sample-project",
         "--out",
         tmpDir,
-      ])
+      ]),
     );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -209,7 +209,7 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
         name: "store-api",
         dependencies: { express: "^4.21.0", pg: "^8.12.0" },
       }),
-      "utf8"
+      "utf8",
     );
 
     const scan = await scanRepository(tmpRepo);
@@ -218,12 +218,7 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
     assert.ok(scan.possibilities.some((p) => p.includes("Admin Dashboard")));
     assert.ok(scan.generatedFiles["docker-compose.yml"].includes("postgres:"));
 
-    const cliRes = await execFileAsync(process.execPath, [
-      CLI_PATH,
-      "--scan",
-      tmpRepo,
-      "--write",
-    ]);
+    const cliRes = await execFileAsync(process.execPath, [CLI_PATH, "--scan", tmpRepo, "--write"]);
     assert.match(cliRes.stdout, /Possibility Engine Suggestions:/);
     assert.match(cliRes.stdout, /Wrote: docker-compose\.yml/);
 
@@ -290,7 +285,7 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
     assert.ok(generated.writtenTo.endsWith("studio-app"));
     const composeOnDisk = await fs.readFile(
       path.join(tmpOut, "studio-app", "docker-compose.yml"),
-      "utf8"
+      "utf8",
     );
     assert.match(composeOnDisk, /postgres:/);
   } finally {
@@ -397,7 +392,7 @@ test("Browser Studio enforces Host, Origin, Content-Type, CSRF token, and body s
         (res) => {
           res.resume();
           res.on("end", () => resolve(res.statusCode));
-        }
+        },
       );
       req.on("error", reject);
       req.end();
@@ -576,11 +571,11 @@ test("Business-in-a-Box packs support white-label branding and CLI --pack", asyn
 test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () => {
   assert.equal(
     resolveGitHubCloneUrl("superhypersource/repostitch"),
-    "https://github.com/superhypersource/repostitch.git"
+    "https://github.com/superhypersource/repostitch.git",
   );
   assert.equal(
     resolveGitHubCloneUrl("https://github.com/superhypersource/devstack-box"),
-    "https://github.com/superhypersource/devstack-box"
+    "https://github.com/superhypersource/devstack-box",
   );
   assert.equal(resolveGitHubCloneUrl("./local-folder"), null);
 
@@ -589,7 +584,7 @@ test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () =
       await fs.writeFile(
         path.join(destDir, "requirements.txt"),
         "fastapi\nuvicorn\nchromadb\n",
-        "utf8"
+        "utf8",
       );
     },
   });
@@ -692,7 +687,10 @@ test("universal-ai and dukaan-box frontends use createElement and textContent wi
     ["dukaan-box", dukaanFiles["frontend/index.html"]],
   ]) {
     assert.equal(html.includes("innerHTML"), false, `${label} must not use innerHTML`);
-    assert.ok(html.includes("document.createElement"), `${label} should use document.createElement`);
+    assert.ok(
+      html.includes("document.createElement"),
+      `${label} should use document.createElement`,
+    );
     assert.ok(html.includes("textContent"), `${label} should use textContent`);
   }
 });
@@ -713,7 +711,7 @@ test("dukaan-box backend enforces explicit CORS allowlist and strict product val
     await fs.writeFile(
       path.join(tmpDir, "package.json"),
       JSON.stringify({ type: "module" }),
-      "utf8"
+      "utf8",
     );
     await fs.mkdir(path.join(tmpDir, "node_modules/express"), { recursive: true });
     await fs.mkdir(path.join(tmpDir, "node_modules/cors"), { recursive: true });
@@ -721,7 +719,7 @@ test("dukaan-box backend enforces explicit CORS allowlist and strict product val
     await fs.writeFile(
       path.join(tmpDir, "node_modules/express/package.json"),
       JSON.stringify({ name: "express", type: "module", main: "index.js" }),
-      "utf8"
+      "utf8",
     );
     await fs.writeFile(
       path.join(tmpDir, "node_modules/express/index.js"),
@@ -736,13 +734,13 @@ export default function express() {
 }
 express.json = () => "json-mw";
 `,
-      "utf8"
+      "utf8",
     );
 
     await fs.writeFile(
       path.join(tmpDir, "node_modules/cors/package.json"),
       JSON.stringify({ name: "cors", type: "module", main: "index.js" }),
-      "utf8"
+      "utf8",
     );
     await fs.writeFile(
       path.join(tmpDir, "node_modules/cors/index.js"),
@@ -752,7 +750,7 @@ export default function cors(opts) {
   return { type: "cors", opts };
 }
 `,
-      "utf8"
+      "utf8",
     );
 
     await fs.writeFile(path.join(tmpDir, "server.js"), serverCode, "utf8");
@@ -872,7 +870,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.writeFile(
       path.join(scanDir, "package.json"),
       JSON.stringify({ name: "sample-api", dependencies: { express: "^4.19.0", pg: "^8.11.0" } }),
-      "utf8"
+      "utf8",
     );
 
     const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
@@ -985,7 +983,11 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     assert.equal(responses[2].id, 3);
     const tools = responses[2].result.tools;
     for (const tool of tools) {
-      assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
+      assert.equal(
+        tool.inputSchema.additionalProperties,
+        false,
+        `${tool.name} must forbid additionalProperties`,
+      );
     }
     const genStackTool = tools.find((t) => t.name === "devstack_generate_stack");
     assert.ok(Array.isArray(genStackTool.inputSchema.properties.frontend.enum));

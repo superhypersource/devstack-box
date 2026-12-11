@@ -82,10 +82,7 @@ const DB_COMPOSE_BUILDERS = {
         "      - devstack-net",
       ],
       volume: "  redis_data:",
-      envLines: [
-        `REDIS_PASSWORD=${password}`,
-        `REDIS_URL=redis://:${password}@redis:6379`,
-      ],
+      envLines: [`REDIS_PASSWORD=${password}`, `REDIS_URL=redis://:${password}@redis:6379`],
     };
   },
 };
@@ -104,10 +101,7 @@ const AI_COMPOSE_BUILDERS = {
       "      - devstack-net",
     ],
     volume: "  ollama_data:",
-    envLines: [
-      "OLLAMA_BASE_URL=http://ollama:11434",
-      "OLLAMA_MODEL=llama3.2:1b",
-    ],
+    envLines: ["OLLAMA_BASE_URL=http://ollama:11434", "OLLAMA_MODEL=llama3.2:1b"],
   }),
 
   chromadb: () => ({
@@ -210,7 +204,7 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   if (ai.id === "ollama") {
     backendEnv.push(
       "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
-      "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}"
+      "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}",
     );
   } else if (ai.id === "chromadb") {
     backendEnv.push("CHROMA_URL: ${CHROMA_URL:-http://chromadb:8000}");
@@ -218,7 +212,7 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
 
   if (backend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("backend", "backend", backend, backendDeps, backendEnv).join("\n")
+      buildComposeService("backend", "backend", backend, backendDeps, backendEnv).join("\n"),
     );
     envLines.unshift(`PORT=${backend.containerPort}`);
   }
@@ -226,7 +220,7 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   const frontendDeps = backend.id !== "none" ? ["backend"] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n")
+      buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n"),
     );
   }
 
@@ -247,7 +241,8 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
 
   return {
     composeYaml: composeSections.join("\n") + "\n",
-    envExample: (envLines.length > 0 ? envLines : ["# Add environment variables here"]).join("\n") + "\n",
+    envExample:
+      (envLines.length > 0 ? envLines : ["# Add environment variables here"]).join("\n") + "\n",
   };
 }
 
@@ -330,7 +325,7 @@ export function generateStackFiles(rawConfig) {
   const projectName = (rawConfig.projectName || "my-devstack").trim();
   if (!/^[a-zA-Z0-9_-]+$/.test(projectName)) {
     throw new Error(
-      `Invalid project name "${projectName}". Use only letters, numbers, hyphens, and underscores.`
+      `Invalid project name "${projectName}". Use only letters, numbers, hyphens, and underscores.`,
     );
   }
 

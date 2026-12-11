@@ -448,7 +448,7 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
   const pack = BUSINESS_PACKS[packId];
   if (!pack) {
     throw new Error(
-      `Unknown business pack "${packId}". Valid packs: ${Object.keys(BUSINESS_PACKS).join(", ")}`
+      `Unknown business pack "${packId}". Valid packs: ${Object.keys(BUSINESS_PACKS).join(", ")}`,
     );
   }
 

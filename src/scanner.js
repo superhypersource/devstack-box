@@ -1,7 +1,7 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { generateStackFiles } from "./generators.js";
 
@@ -9,7 +9,11 @@ const execFileAsync = promisify(execFile);
 
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
-  if (/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(trimmed)) {
+  if (
+    /^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(
+      trimmed,
+    )
+  ) {
     return trimmed.replace(/\/$/, "");
   }
   if (/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(trimmed)) {
@@ -76,7 +80,11 @@ function detectFromPackageJson(pkgText) {
       detected.signals.push("package.json: Redis client");
     }
 
-    if (names.some((d) => d.includes("langchain") || d.includes("openai") || d.includes("google/genai"))) {
+    if (
+      names.some(
+        (d) => d.includes("langchain") || d.includes("openai") || d.includes("google/genai"),
+      )
+    ) {
       detected.ai = "langchain-api";
       detected.signals.push("package.json: AI/LLM SDK");
     }
@@ -91,7 +99,12 @@ function detectFromPython(reqText) {
   if (!reqText) return detected;
 
   const lower = reqText.toLowerCase();
-  if (lower.includes("fastapi") || lower.includes("uvicorn") || lower.includes("django") || lower.includes("flask")) {
+  if (
+    lower.includes("fastapi") ||
+    lower.includes("uvicorn") ||
+    lower.includes("django") ||
+    lower.includes("flask")
+  ) {
     detected.backend = "fastapi";
     detected.signals.push("requirements.txt: Python web framework");
   }
@@ -112,14 +125,25 @@ function detectFromPython(reqText) {
   } else if (lower.includes("ollama")) {
     detected.ai = "ollama";
     detected.signals.push("requirements.txt: Ollama");
-  } else if (lower.includes("langchain") || lower.includes("openai") || lower.includes("google-genai")) {
+  } else if (
+    lower.includes("langchain") ||
+    lower.includes("openai") ||
+    lower.includes("google-genai")
+  ) {
     detected.ai = "langchain-api";
     detected.signals.push("requirements.txt: AI SDK");
   }
   return detected;
 }
 
-function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose, hasDevContainer }) {
+function buildPossibilities({
+  frontend,
+  backend,
+  database,
+  ai,
+  hasDockerCompose,
+  hasDevContainer,
+}) {
   const suggestions = [];
 
   if (!hasDockerCompose) {
@@ -129,7 +153,9 @@ function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose,
     suggestions.push("Add .devcontainer/devcontainer.json for instant VS Code / Codespaces setup.");
   }
   if (backend !== "none" && frontend === "none") {
-    suggestions.push("Add a Tailwind or Next.js Admin Dashboard to manage your backend API visually.");
+    suggestions.push(
+      "Add a Tailwind or Next.js Admin Dashboard to manage your backend API visually.",
+    );
   }
   if (frontend !== "none" && backend === "none") {
     suggestions.push("Attach a FastAPI or Express backend to persist data and serve APIs.");
@@ -138,7 +164,9 @@ function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose,
     suggestions.push("Attach PostgreSQL or Redis for persistent storage or caching.");
   }
   if (ai === "none") {
-    suggestions.push("Attach Ollama (Local LLM) or ChromaDB to add private AI chat / RAG capabilities.");
+    suggestions.push(
+      "Attach Ollama (Local LLM) or ChromaDB to add private AI chat / RAG capabilities.",
+    );
   }
 
   return suggestions;
@@ -156,7 +184,8 @@ export async function scanRepository(targetPath, options = {}) {
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
       const localResult = await scanLocalDirectory(tmpCloneDir);
-      const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
+      const repoBaseName =
+        path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
       const detected = { ...localResult.detected, projectName: repoBaseName };
       return {
         ...localResult,
@@ -186,15 +215,23 @@ async function scanLocalDirectory(targetPath) {
   const backendPkg = await readIfExists(path.join(resolved, "backend/package.json"));
   const rootReq = await readIfExists(path.join(resolved, "requirements.txt"));
   const backendReq = await readIfExists(path.join(resolved, "backend/requirements.txt"));
-  const goMod = (await readIfExists(path.join(resolved, "go.mod"))) || (await readIfExists(path.join(resolved, "backend/go.mod")));
-  const indexHtml = (await readIfExists(path.join(resolved, "index.html"))) || (await readIfExists(path.join(resolved, "frontend/index.html")));
+  const goMod =
+    (await readIfExists(path.join(resolved, "go.mod"))) ||
+    (await readIfExists(path.join(resolved, "backend/go.mod")));
+  const indexHtml =
+    (await readIfExists(path.join(resolved, "index.html"))) ||
+    (await readIfExists(path.join(resolved, "frontend/index.html")));
 
   const pkgSignals = [rootPkg, frontendPkg, backendPkg].map(detectFromPackageJson);
   const pySignals = [rootReq, backendReq].map(detectFromPython);
 
   let frontend = pkgSignals.find((s) => s.frontend)?.frontend || "none";
   if (frontend === "none" && indexHtml) {
-    frontend = indexHtml.includes("bootstrap") ? "bootstrap" : indexHtml.includes("tailwind") ? "tailwind" : "bootstrap";
+    frontend = indexHtml.includes("bootstrap")
+      ? "bootstrap"
+      : indexHtml.includes("tailwind")
+        ? "tailwind"
+        : "bootstrap";
   }
 
   let backend =
@@ -210,15 +247,9 @@ async function scanLocalDirectory(targetPath) {
     pySignals.find((s) => s.database)?.database ||
     "none";
 
-  const ai =
-    pkgSignals.find((s) => s.ai)?.ai ||
-    pySignals.find((s) => s.ai)?.ai ||
-    "none";
+  const ai = pkgSignals.find((s) => s.ai)?.ai || pySignals.find((s) => s.ai)?.ai || "none";
 
-  const signals = [
-    ...pkgSignals.flatMap((s) => s.signals),
-    ...pySignals.flatMap((s) => s.signals),
-  ];
+  const signals = [...pkgSignals.flatMap((s) => s.signals), ...pySignals.flatMap((s) => s.signals)];
   if (goMod) signals.push("go.mod: Go backend detected");
   if (indexHtml && signals.length === 0) signals.push("index.html: Static web frontend detected");
 
@@ -229,7 +260,10 @@ async function scanLocalDirectory(targetPath) {
 
   const effectiveStack = {
     projectName,
-    frontend: frontend === "none" && backend === "none" && database === "none" && ai === "none" ? "bootstrap" : frontend,
+    frontend:
+      frontend === "none" && backend === "none" && database === "none" && ai === "none"
+        ? "bootstrap"
+        : frontend,
     backend,
     database,
     ai,

@@ -4,6 +4,11 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ## Commands
 
+- Install Git hooks: `git config core.hooksPath .githooks` (or `npm run hooks:install`)
+- Lint (Biome): `npm run lint`
+- Format check (Biome): `npm run format:check`
+- Format write (Biome): `npm run format`
+- Secret scan: `npm run secret-check` (or `npm run secret-check:staged` for staged diffs)
 - Run tests: `node --test`
 - CLI help: `node ./bin/devstack.js --help`
 - Start MCP stdio server: `node ./bin/devstack.js --mcp`

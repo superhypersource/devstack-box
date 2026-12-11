@@ -9,7 +9,13 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "secret-check": "node ./scripts/secret-check.mjs",
+    "secret-check:staged": "node ./scripts/secret-check.mjs --staged",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -17,5 +23,8 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10"
   }
 }

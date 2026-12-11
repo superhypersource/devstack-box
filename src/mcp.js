@@ -99,7 +99,7 @@ export const DEVSTACK_MCP_TOOLS = [
 const TOOL_MAP = new Map(DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, tool]));
 const schemaValidator = new AjvJsonSchemaValidator();
 const toolValidators = new Map(
-  DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, schemaValidator.getValidator(tool.inputSchema)])
+  DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, schemaValidator.getValidator(tool.inputSchema)]),
 );
 
 function err(id, code, message) {
@@ -115,14 +115,20 @@ function normalizeFrame(raw) {
     return { kind: "error", response: err(null, ErrorCode.InvalidRequest, "Invalid Request") };
   }
 
-  const hasId = Object.prototype.hasOwnProperty.call(raw, "id");
+  const hasId = Object.hasOwn(raw, "id");
   if (raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
     const id = isValidRequestId(raw.id) ? raw.id : null;
-    return { kind: "error", response: err(id, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request") };
+    return {
+      kind: "error",
+      response: err(id, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request"),
+    };
   }
 
   if (hasId && !isValidRequestId(raw.id)) {
-    return { kind: "error", response: err(null, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request id") };
+    return {
+      kind: "error",
+      response: err(null, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request id"),
+    };
   }
 
   const normalized = {
@@ -181,7 +187,7 @@ async function executeMcpTool(name, args) {
 export function createMcpServer() {
   const server = new Server(
     { name: "devstack-box", version: "1.0.0" },
-    { capabilities: { tools: {} } }
+    { capabilities: { tools: {} } },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -199,7 +205,10 @@ export function createMcpServer() {
       rawArgs !== undefined &&
       (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
     ) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${toolName}: expected an object`);
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Invalid arguments for ${toolName}: expected an object`,
+      );
     }
 
     const toolArgs = rawArgs ?? {};
@@ -209,7 +218,7 @@ export function createMcpServer() {
       if (!validation.valid) {
         throw new McpError(
           ErrorCode.InvalidParams,
-          `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`
+          `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`,
         );
       }
     }
@@ -225,7 +234,12 @@ export function createMcpServer() {
         throw e;
       }
       return {
-        content: [{ type: "text", text: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }),
+          },
+        ],
         isError: true,
       };
     }
