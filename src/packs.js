@@ -41,6 +41,8 @@ export const BUSINESS_PACKS = {
 `,
         "backend/main.py": `import os
 import httpx
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -53,9 +55,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-APPOINTMENTS = []
+DATABASE_URL = os.getenv("DATABASE_URL")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+
+
+def get_db_conn():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=500, detail="DATABASE_URL is not configured")
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 
 class AppointmentIn(BaseModel):
@@ -76,13 +84,28 @@ def health():
 
 @app.get("/api/appointments")
 def list_appointments():
-    return {"items": APPOINTMENTS}
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, patient_name, phone, visit_date, notes, created_at "
+                "FROM appointments ORDER BY id DESC"
+            )
+            rows = cur.fetchall()
+    return {"items": rows}
 
 
-@app.post("/api/appointments")
+@app.post("/api/appointments", status_code=201)
 def create_appointment(item: AppointmentIn):
-    record = {"id": len(APPOINTMENTS) + 1, **item.model_dump()}
-    APPOINTMENTS.append(record)
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO appointments (patient_name, phone, visit_date, notes) "
+                "VALUES (%s, %s, %s, %s) "
+                "RETURNING id, patient_name, phone, visit_date, notes, created_at",
+                (item.patient_name, item.phone, item.visit_date, item.notes),
+            )
+            record = cur.fetchone()
+        conn.commit()
     return record
 
 
@@ -95,8 +118,20 @@ async def ai_receptionist(body: QuestionIn):
                 f"{OLLAMA_BASE_URL}/api/generate",
                 json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
             )
+            if resp.status_code == 404:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Model '{OLLAMA_MODEL}' is still downloading in ollama-init. Please wait a moment and retry.",
+                )
             resp.raise_for_status()
             return {"reply": resp.json().get("response", "")}
+    except HTTPException:
+        raise
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ollama is still starting up or warming up '{OLLAMA_MODEL}'. Please retry in a few seconds.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,
@@ -195,9 +230,21 @@ async def ai_receptionist(body: QuestionIn):
   stock INTEGER NOT NULL DEFAULT 0,
   price NUMERIC(10,2) NOT NULL DEFAULT 0
 );
+
+INSERT INTO products (name, sku, stock, price)
+VALUES
+  ('Basmati Rice 5kg', 'RICE-5K', 4, 480.00),
+  ('Mustard Oil 1L', 'OIL-1L', 18, 165.00)
+ON CONFLICT (sku) DO NOTHING;
 `,
         "backend/server.js": `import express from "express";
 import cors from "cors";
+import pg from "pg";
+
+const { Pool } = pg;
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+});
 
 const app = express();
 const port = Number(process.env.PORT || 5000);
@@ -220,18 +267,22 @@ app.use(express.json());
 
 const ALLOWED_PRODUCT_FIELDS = new Set(["name", "sku", "stock", "price"]);
 
-const inventory = [
-  { id: 1, name: "Basmati Rice 5kg", sku: "RICE-5K", stock: 4, price: 480 },
-  { id: 2, name: "Mustard Oil 1L", sku: "OIL-1L", stock: 18, price: 165 },
-];
-
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", pack: "dukaan-box", brand: ${serializeStringLiteral(brand)} });
 });
 
-app.get("/api/products", (_req, res) => res.json({ items: inventory }));
+app.get("/api/products", async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, name, sku, stock, price::float8 AS price FROM products ORDER BY id ASC"
+    );
+    return res.json({ items: rows });
+  } catch (err) {
+    return res.status(500).json({ error: "Database error: " + err.message });
+  }
+});
 
-app.post("/api/products", (req, res) => {
+app.post("/api/products", async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return res.status(400).json({ error: "Request body must be a JSON object." });
@@ -255,19 +306,29 @@ app.post("/api/products", (req, res) => {
     return res.status(400).json({ error: "Field 'price' must be a non-negative number." });
   }
 
-  const item = {
-    id: inventory.length + 1,
-    name: body.name.trim(),
-    sku: body.sku.trim(),
-    stock: body.stock,
-    price: body.price,
-  };
-  inventory.push(item);
-  return res.status(201).json(item);
+  try {
+    const { rows } = await pool.query(
+      "INSERT INTO products (name, sku, stock, price) VALUES ($1, $2, $3, $4) RETURNING id, name, sku, stock, price::float8 AS price",
+      [body.name.trim(), body.sku.trim(), body.stock, body.price]
+    );
+    return res.status(201).json(rows[0]);
+  } catch (err) {
+    if (err && err.code === "23505") {
+      return res.status(409).json({ error: "A product with this SKU already exists." });
+    }
+    return res.status(500).json({ error: "Database error: " + err.message });
+  }
 });
 
-app.get("/api/alerts/low-stock", (_req, res) => {
-  res.json({ lowStock: inventory.filter((p) => Number(p.stock) <= 5) });
+app.get("/api/alerts/low-stock", async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, name, sku, stock, price::float8 AS price FROM products WHERE stock <= 5 ORDER BY stock ASC, id ASC"
+    );
+    return res.json({ lowStock: rows });
+  } catch (err) {
+    return res.status(500).json({ error: "Database error: " + err.message });
+  }
 });
 
 app.listen(port, "0.0.0.0", () => {
@@ -359,6 +420,8 @@ app.listen(port, "0.0.0.0", () => {
 `,
         "backend/main.py": `import os
 import httpx
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -371,8 +434,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+DATABASE_URL = os.getenv("DATABASE_URL")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+
+
+def get_db_conn():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=500, detail="DATABASE_URL is not configured")
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+
+
+class StudyNoteIn(BaseModel):
+    subject: str
+    title: str
+    content: str
 
 
 class DoubtRequest(BaseModel):
@@ -384,6 +460,30 @@ def health():
     return {"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}
 
 
+@app.get("/api/study-notes")
+def list_study_notes():
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, subject, title, content FROM study_notes ORDER BY id DESC")
+            rows = cur.fetchall()
+    return {"items": rows}
+
+
+@app.post("/api/study-notes", status_code=201)
+def create_study_note(note: StudyNoteIn):
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO study_notes (subject, title, content) "
+                "VALUES (%s, %s, %s) "
+                "RETURNING id, subject, title, content",
+                (note.subject, note.title, note.content),
+            )
+            record = cur.fetchone()
+        conn.commit()
+    return record
+
+
 @app.post("/api/doubt-solver")
 async def solve_doubt(body: DoubtRequest):
     system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}
@@ -393,8 +493,20 @@ async def solve_doubt(body: DoubtRequest):
                 f"{OLLAMA_BASE_URL}/api/generate",
                 json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
             )
+            if resp.status_code == 404:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Model '{OLLAMA_MODEL}' is still downloading in ollama-init. Please wait a moment and retry.",
+                )
             resp.raise_for_status()
             return {"reply": resp.json().get("response", "")}
+    except HTTPException:
+        raise
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ollama is still starting up or warming up '{OLLAMA_MODEL}'. Please retry in a few seconds.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,
@@ -454,13 +566,15 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
 
   const brand = (brandName || pack.defaultBrand).trim();
   const phone = (contact || pack.defaultContact).trim();
+  const overlay = pack.buildOverlay({ brand, contact: phone });
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
+    hasInitSql: Boolean(overlay["db/init.sql"]),
   });
 
   return {
     ...baseFiles,
-    ...pack.buildOverlay({ brand, contact: phone }),
+    ...overlay,
   };
 }

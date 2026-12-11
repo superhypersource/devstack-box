@@ -6,9 +6,15 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+const NODE_SERVICES = new Set(["tailwind", "nextjs", "express"]);
+
 const DB_COMPOSE_BUILDERS = {
-  postgres: () => {
+  postgres: ({ hasInitSql = false } = {}) => {
     const password = generateSecret();
+    const volumeLines = ["      - postgres_data:/var/lib/postgresql/data"];
+    if (hasInitSql) {
+      volumeLines.push("      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro");
+    }
     return {
       lines: [
         "  postgres:",
@@ -21,7 +27,7 @@ const DB_COMPOSE_BUILDERS = {
         "    ports:",
         '      - "127.0.0.1:5432:5432"',
         "    volumes:",
-        "      - postgres_data:/var/lib/postgresql/data",
+        ...volumeLines,
         "    healthcheck:",
         '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
         "      interval: 10s",
@@ -102,6 +108,22 @@ const AI_COMPOSE_BUILDERS = {
       "      - ollama_data:/root/.ollama",
       "    networks:",
       "      - devstack-net",
+      "",
+      "  ollama-init:",
+      "    image: ollama/ollama:0.5.7",
+      '    restart: "no"',
+      "    depends_on:",
+      "      - ollama",
+      "    environment:",
+      "      OLLAMA_HOST: http://ollama:11434",
+      "      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}",
+      "    volumes:",
+      "      - ollama_data:/root/.ollama",
+      '    entrypoint: ["/bin/sh", "-c"]',
+      "    command:",
+      '      - "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull ${OLLAMA_MODEL:-llama3.2:1b}"',
+      "    networks:",
+      "      - devstack-net",
     ],
     volume: "  ollama_data:",
     envLines: [
@@ -163,6 +185,8 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   if (meta.id === "bootstrap") {
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
+  } else if (NODE_SERVICES.has(meta.id)) {
+    lines.push("      - /app/node_modules");
   }
 
   if (envVars.length > 0) {
@@ -174,8 +198,16 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
 
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
+    const hasConditions = dependsOn.some((dep) => typeof dep === "object" && dep.condition);
     for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+      if (hasConditions) {
+        const serviceName = typeof dep === "string" ? dep : dep.service;
+        const condition = typeof dep === "string" ? "service_started" : dep.condition || "service_started";
+        lines.push(`      ${serviceName}:`, `        condition: ${condition}`);
+      } else {
+        const serviceName = typeof dep === "string" ? dep : dep.service;
+        lines.push(`      - ${serviceName}`);
+      }
     }
   }
 
@@ -183,13 +215,13 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai }) {
+function buildDockerCompose({ frontend, backend, database, ai, hasInitSql = false }) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id]();
+    const dbSpec = DB_COMPOSE_BUILDERS[database.id]({ hasInitSql });
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
@@ -203,10 +235,17 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   }
 
   const backendDeps = [];
-  if (database.id !== "none") backendDeps.push(database.id);
+  if (database.id === "postgres") {
+    backendDeps.push({ service: "postgres", condition: "service_healthy" });
+  } else if (database.id !== "none") {
+    backendDeps.push(database.id);
+  }
   if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
 
   const backendEnv = [];
+  if (database.id === "postgres") {
+    backendEnv.push("DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}");
+  }
   if (ai.id === "ollama") {
     backendEnv.push(
       "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
@@ -299,6 +338,15 @@ function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
 
+  const ollamaNote =
+    ai.id === "ollama"
+      ? `
+## First-Run Local AI Warmup
+
+On the first \`docker compose up --build\`, the one-shot \`ollama-init\` service automatically downloads \`\${OLLAMA_MODEL:-llama3.2:1b}\` into the \`ollama_data\` volume. Depending on your network speed, the initial download typically takes 1-3 minutes; non-AI services start immediately, and AI endpoints return HTTP 503 with a warmup message until the download finishes.
+`
+      : "";
+
   return `# ${projectName}
 
 Generated by **devstack-box** — modular Docker & DevContainer environment.
@@ -320,7 +368,7 @@ ${rows}
    docker compose up --build
    \`\`\`
 3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
-`;
+${ollamaNote}`;
 }
 
 /**
@@ -353,6 +401,7 @@ export function generateStackFiles(rawConfig) {
     backend,
     database,
     ai,
+    hasInitSql: Boolean(rawConfig.hasInitSql),
   });
 
   const files = {

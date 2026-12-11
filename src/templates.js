@@ -185,8 +185,13 @@ export default function RootLayout({ children }) {
 };
 
 export const BACKEND_TEMPLATES = {
-  express: (projectName) => ({
-    "backend/Dockerfile": `FROM node:22-alpine
+  express: (projectName, options = {}) => {
+    const dependencies = { express: "^4.21.0", cors: "^2.8.5" };
+    if (options.database === "postgres") {
+      dependencies.pg = "^8.13.0";
+    }
+    return {
+      "backend/Dockerfile": `FROM node:22-alpine
 WORKDIR /app
 COPY package.json ./
 RUN npm install
@@ -194,18 +199,18 @@ COPY . .
 EXPOSE 5000
 CMD ["npm", "start"]
 `,
-    "backend/package.json": JSON.stringify(
-      {
-        name: `${projectName}-backend`,
-        version: "0.1.0",
-        type: "module",
-        scripts: { start: "node server.js" },
-        dependencies: { express: "^4.21.0", cors: "^2.8.5" },
-      },
-      null,
-      2
-    ) + "\n",
-    "backend/server.js": `import express from "express";
+      "backend/package.json": JSON.stringify(
+        {
+          name: `${projectName}-backend`,
+          version: "0.1.0",
+          type: "module",
+          scripts: { start: "node server.js" },
+          dependencies,
+        },
+        null,
+        2
+      ) + "\n",
+      "backend/server.js": `import express from "express";
 import cors from "cors";
 
 const app = express();
@@ -222,18 +227,16 @@ app.listen(port, "0.0.0.0", () => {
   console.log(\`Express API listening on port \${port}\`);
 });
 `,
-  }),
+    };
+  },
 
   fastapi: (projectName, options = {}) => {
     const hasOllama = options.ai === "ollama";
-    const requirements = hasOllama
-      ? `fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-httpx>=0.27.0
-`
-      : `fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-`;
+    const hasPostgres = options.database === "postgres";
+    const reqLines = ["fastapi>=0.115.0", "uvicorn[standard]>=0.32.0"];
+    if (hasOllama) reqLines.push("httpx>=0.27.0");
+    if (hasPostgres) reqLines.push("psycopg[binary]>=3.2.0");
+    const requirements = reqLines.join("\n") + "\n";
 
     const mainPy = hasOllama
       ? `import os
@@ -271,8 +274,20 @@ async def chat(body: ChatRequest):
                 f"{OLLAMA_BASE_URL}/api/generate",
                 json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
             )
+            if resp.status_code == 404:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Model '{OLLAMA_MODEL}' is still downloading in ollama-init. Please wait a moment and retry.",
+                )
             resp.raise_for_status()
             return {"reply": resp.json().get("response", "")}
+    except HTTPException:
+        raise
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ollama is still starting up or warming up '{OLLAMA_MODEL}'. Please retry in a few seconds.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
 `
@@ -306,9 +321,9 @@ WORKDIR /app
 COPY go.mod ./
 RUN go mod download || true
 COPY . .
-RUN go build -o server .
+RUN go build -o /usr/local/bin/server .
 EXPOSE 8080
-CMD ["./server"]
+CMD ["/usr/local/bin/server"]
 `,
     "backend/go.mod": `module ${projectName.replace(/[^a-zA-Z0-9_-]/g, "")}-backend
 

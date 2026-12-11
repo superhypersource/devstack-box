@@ -44,7 +44,11 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
   const compose = files["docker-compose.yml"];
   assert.match(compose, /postgres_data:/);
   assert.match(compose, /ollama_data:/);
-  assert.match(compose, /depends_on:\s*\n\s*- postgres\s*\n\s*- ollama/);
+  assert.match(
+    compose,
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_started/
+  );
+  assert.match(compose, /DATABASE_URL: \$\{DATABASE_URL:\?/);
 });
 
 test("generateStackFiles builds AI LangChain microservice when selected", () => {
@@ -717,6 +721,7 @@ test("dukaan-box backend enforces explicit CORS allowlist and strict product val
     );
     await fs.mkdir(path.join(tmpDir, "node_modules/express"), { recursive: true });
     await fs.mkdir(path.join(tmpDir, "node_modules/cors"), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, "node_modules/pg"), { recursive: true });
 
     await fs.writeFile(
       path.join(tmpDir, "node_modules/express/package.json"),
@@ -755,6 +760,30 @@ export default function cors(opts) {
       "utf8"
     );
 
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/pg/package.json"),
+      JSON.stringify({ name: "pg", type: "module", main: "index.js" }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/pg/index.js"),
+      `export const queries = [];
+class Pool {
+  async query(sql, params = []) {
+    queries.push({ sql, params });
+    if (sql.startsWith("INSERT INTO products")) {
+      return {
+        rows: [{ id: 3, name: params[0], sku: params[1], stock: params[2], price: params[3] }],
+      };
+    }
+    return { rows: [] };
+  }
+}
+export default { Pool };
+`,
+      "utf8"
+    );
+
     await fs.writeFile(path.join(tmpDir, "server.js"), serverCode, "utf8");
 
     const runner = `
@@ -762,6 +791,7 @@ import assert from "node:assert/strict";
 import "./server.js";
 import { state } from "express";
 import { lastOptions } from "cors";
+import { queries } from "pg";
 
 assert.ok(lastOptions && typeof lastOptions.origin === "function", "CORS must use an origin allowlist");
 
@@ -772,30 +802,32 @@ const checkOrigin = (origin) => new Promise((resolve, reject) => {
 assert.equal(await checkOrigin("http://localhost:3000"), true);
 assert.equal(await checkOrigin("https://evil.example"), false);
 
-function callPost(body) {
+async function callPost(body) {
   let statusCode = 200;
   let payload = null;
   const res = {
     status(code) { statusCode = code; return this; },
     json(data) { payload = data; return this; },
   };
-  state.routes["POST /api/products"]({ body }, res);
+  await state.routes["POST /api/products"]({ body }, res);
   return { statusCode, payload };
 }
 
-const unexpected = callPost({ name: "Tea", sku: "TEA-1", stock: 5, price: 99, role: "admin" });
+const unexpected = await callPost({ name: "Tea", sku: "TEA-1", stock: 5, price: 99, role: "admin" });
 assert.equal(unexpected.statusCode, 400);
 assert.match(unexpected.payload.error, /Unexpected fields/);
 
-const badTypes = callPost({ name: "", sku: "TEA-1", stock: -2, price: 99 });
+const badTypes = await callPost({ name: "", sku: "TEA-1", stock: -2, price: 99 });
 assert.equal(badTypes.statusCode, 400);
 
-const valid = callPost({ name: "Assam Tea", sku: "TEA-1", stock: 12, price: 240 });
+const valid = await callPost({ name: "Assam Tea", sku: "TEA-1", stock: 12, price: 240 });
 assert.equal(valid.statusCode, 201);
 assert.equal(valid.payload.name, "Assam Tea");
 assert.equal(valid.payload.sku, "TEA-1");
 assert.equal(valid.payload.stock, 12);
 assert.equal(valid.payload.price, 240);
+assert.equal(queries.length, 1);
+assert.match(queries[0].sql, /INSERT INTO products/);
 `;
     const runnerPath = path.join(tmpDir, "verify.mjs");
     await fs.writeFile(runnerPath, runner, "utf8");
@@ -1038,3 +1070,111 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.rm(scanDir, { recursive: true, force: true });
   }
 });
+
+test("Node services preserve /app/node_modules and Go Gin compiles to /usr/local/bin/server", () => {
+  const tailwindExpress = generateStackFiles({
+    projectName: "node-pair",
+    frontend: "tailwind",
+    backend: "express",
+    database: "none",
+    ai: "none",
+  });
+  const nodeMatches = tailwindExpress["docker-compose.yml"].match(/- \/app\/node_modules/g) || [];
+  assert.equal(nodeMatches.length, 2, "Both tailwind and express should mount /app/node_modules");
+
+  const nextFastapi = generateStackFiles({
+    projectName: "next-py",
+    frontend: "nextjs",
+    backend: "fastapi",
+    database: "postgres",
+    ai: "none",
+  });
+  const nextMatches = nextFastapi["docker-compose.yml"].match(/- \/app\/node_modules/g) || [];
+  assert.equal(nextMatches.length, 1, "Only nextjs should mount /app/node_modules, not fastapi");
+
+  const goMicroservice = generateStackFiles({
+    projectName: "go-api",
+    ...PRESETS["api-microservice"],
+  });
+  assert.equal(goMicroservice["docker-compose.yml"].includes("/app/node_modules"), false);
+  assert.match(goMicroservice["backend/Dockerfile"], /RUN go build -o \/usr\/local\/bin\/server \./);
+  assert.match(goMicroservice["backend/Dockerfile"], /CMD \["\/usr\/local\/bin\/server"\]/);
+});
+
+test("Business-in-a-Box packs mount db/init.sql, wait for postgres health, and persist via Postgres drivers", () => {
+  // Non-pack postgres stack does not mount db/init.sql
+  const regularPg = generateStackFiles({
+    projectName: "regular-pg",
+    ...PRESETS["fullstack-modern"],
+  });
+  assert.equal(regularPg["docker-compose.yml"].includes("./db/init.sql"), false);
+  assert.match(regularPg["docker-compose.yml"], /DATABASE_URL: \$\{DATABASE_URL:\?/);
+  assert.match(regularPg["docker-compose.yml"], /postgres:\s*\n\s+condition: service_healthy/);
+
+  // clinic-box
+  const clinic = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-db" });
+  assert.match(
+    clinic["docker-compose.yml"],
+    /- \.\/db\/init\.sql:\/docker-entrypoint-initdb\.d\/init\.sql:ro/
+  );
+  assert.match(clinic["docker-compose.yml"], /DATABASE_URL: \$\{DATABASE_URL:\?/);
+  assert.match(clinic["docker-compose.yml"], /postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(clinic["backend/requirements.txt"], /psycopg\[binary\]/);
+  assert.equal(clinic["backend/main.py"].includes("APPOINTMENTS = []"), false);
+  assert.match(clinic["backend/main.py"], /INSERT INTO appointments/);
+  assert.match(clinic["backend/main.py"], /SELECT [\s\S]*?FROM appointments/);
+
+  // dukaan-box
+  const dukaan = generateBusinessPackFiles({ packId: "dukaan-box", projectName: "dukaan-db" });
+  assert.match(
+    dukaan["docker-compose.yml"],
+    /- \.\/db\/init\.sql:\/docker-entrypoint-initdb\.d\/init\.sql:ro/
+  );
+  assert.match(dukaan["docker-compose.yml"], /DATABASE_URL: \$\{DATABASE_URL:\?/);
+  assert.match(dukaan["docker-compose.yml"], /postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(dukaan["db/init.sql"], /ON CONFLICT \(sku\) DO NOTHING/);
+  const dukaanPkg = JSON.parse(dukaan["backend/package.json"]);
+  assert.ok(dukaanPkg.dependencies.pg, "dukaan-box backend/package.json must include pg");
+  assert.equal(dukaan["backend/server.js"].includes("const inventory ="), false);
+  assert.match(dukaan["backend/server.js"], /FROM products/);
+  assert.match(dukaan["backend/server.js"], /INSERT INTO products/);
+
+  // coaching-box
+  const coaching = generateBusinessPackFiles({ packId: "coaching-box", projectName: "coaching-db" });
+  assert.match(
+    coaching["docker-compose.yml"],
+    /- \.\/db\/init\.sql:\/docker-entrypoint-initdb\.d\/init\.sql:ro/
+  );
+  assert.match(coaching["docker-compose.yml"], /DATABASE_URL: \$\{DATABASE_URL:\?/);
+  assert.match(coaching["docker-compose.yml"], /postgres:\s*\n\s+condition: service_healthy/);
+  assert.match(coaching["backend/requirements.txt"], /psycopg\[binary\]/);
+  assert.match(coaching["backend/main.py"], /\/api\/study-notes/);
+  assert.match(coaching["backend/main.py"], /INSERT INTO study_notes/);
+  assert.match(coaching["backend/main.py"], /SELECT .* FROM study_notes/);
+});
+
+test("Ollama stacks define ollama-init bootstrap, 503 warmup responses, and README warmup docs", () => {
+  const universalAi = generateStackFiles({
+    projectName: "local-llm",
+    ...PRESETS["universal-ai"],
+  });
+  const compose = universalAi["docker-compose.yml"];
+  assert.match(compose, /  ollama-init:/);
+  assert.match(compose, /restart: "no"/);
+  assert.match(compose, /ollama pull \$\{OLLAMA_MODEL:-llama3\.2:1b\}/);
+  assert.match(compose, /ollama_data:\/root\/\.ollama/);
+  const backendBlock = compose.split("\n\n").find((block) => block.startsWith("  backend:"));
+  assert.ok(backendBlock, "Expected backend service block");
+  assert.equal(backendBlock.includes("ollama-init"), false, "backend must not block on ollama-init");
+  assert.match(universalAi["README.md"], /ollama-init/);
+  assert.match(universalAi["README.md"], /503/);
+  assert.match(universalAi["backend/main.py"], /status_code=503/);
+
+  const clinic = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-ai" });
+  const coaching = generateBusinessPackFiles({ packId: "coaching-box", projectName: "coaching-ai" });
+  assert.match(clinic["docker-compose.yml"], /  ollama-init:/);
+  assert.match(clinic["backend/main.py"], /status_code=503/);
+  assert.match(coaching["docker-compose.yml"], /  ollama-init:/);
+  assert.match(coaching["backend/main.py"], /status_code=503/);
+});
+
