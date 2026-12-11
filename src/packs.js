@@ -452,8 +452,8 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     );
   }
 
-  const brand = (brandName || pack.defaultBrand).trim();
-  const phone = (contact || pack.defaultContact).trim();
+  const brand = String(brandName ?? "").trim() || pack.defaultBrand;
+  const phone = String(contact ?? "").trim() || pack.defaultContact;
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
