@@ -4,10 +4,11 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ## Commands
 
-- Run tests: `node --test`
+- Install dependencies & run tests: `npm ci && npm test` (`node --test`)
 - CLI help: `node ./bin/devstack.js --help`
 - Start MCP stdio server: `node ./bin/devstack.js --mcp`
 - Start Browser Studio UI: `node ./bin/devstack.js --ui --port 4173`
+- Manifesto & secret gates (run in CI): `node ../super-cli/src/cli.ts doctor --path .`, `node ../super-cli/src/cli.ts scan --path .`, `node ../hypergit/dist-cli/cli/hypergit.js secret-check --repo .`
 
 ## Guardrails
 
