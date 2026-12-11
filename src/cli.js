@@ -5,6 +5,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
+import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
@@ -14,6 +15,7 @@ devstack-box — Modular Docker & DevContainer Stack Generator
 
 Usage:
   devstack                                  Run interactive setup wizard
+  devstack --mcp                            Start JSON-RPC 2.0 MCP stdio server
   devstack --ui [--port 4173]               Launch Browser Studio UI
   devstack --scan <dir|github-url> [--write] Scan local folder or GitHub repo
   devstack --pack <name> [--brand "<Name>"] Generate white-label Business-in-a-Box
@@ -24,6 +26,7 @@ Usage:
   devstack --help                           Show this help message
 
 Options:
+  --mcp                 Run as an MCP stdio server for AI agents
   --ui                  Start local Browser Studio web interface
   --port <num>          Port for Browser Studio UI (default: 4173)
   --scan <target>       Local folder path, owner/repo, or GitHub URL
@@ -43,7 +46,7 @@ Options:
 `;
 
 export function parseArgs(argv) {
-  const args = { force: false, list: false, help: false, ui: false, write: false };
+  const args = { force: false, list: false, help: false, ui: false, write: false, mcp: false };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--help" || token === "-h") {
@@ -54,6 +57,8 @@ export function parseArgs(argv) {
       args.force = true;
     } else if (token === "--ui") {
       args.ui = true;
+    } else if (token === "--mcp") {
+      args.mcp = true;
     } else if (token === "--write") {
       args.write = true;
     } else if (token.startsWith("--")) {
@@ -189,6 +194,11 @@ export async function runCli(argv) {
 
   if (args.list) {
     console.log(formatCatalog());
+    return;
+  }
+
+  if (args.mcp) {
+    startMcpStdioServer();
     return;
   }
 

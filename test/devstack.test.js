@@ -13,6 +13,7 @@ import { planStackFromIdea } from "../src/planner.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
+import { handleMcpMessage } from "../src/mcp.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve("bin/devstack.js");
@@ -339,4 +340,26 @@ test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () =
   assert.equal(scanned.detected.projectName, "demo-fastapi");
   assert.equal(scanned.detected.backend, "fastapi");
   assert.equal(scanned.detected.ai, "chromadb");
+});
+
+test("devstack-box MCP server handles initialize, tools/list, and tools/call", async () => {
+  const initRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize" });
+  assert.equal(initRes.result.serverInfo.name, "devstack-box");
+
+  const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  assert.ok(listRes.result.tools.some((t) => t.name === "devstack_plan_idea"));
+  assert.ok(listRes.result.tools.some((t) => t.name === "devstack_generate_pack"));
+
+  const callRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "devstack_plan_idea",
+      arguments: { idea: "Offline Hindi clinic doctor AI", projectName: "clinic-ai" },
+    },
+  });
+  assert.equal(callRes.result.isError, false);
+  const parsed = JSON.parse(callRes.result.content[0].text);
+  assert.equal(parsed.ai, "ollama");
 });

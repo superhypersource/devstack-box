@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node ./bin/devstack.js",
+    "mcp": "node ./bin/devstack.js --mcp",
     "test": "node --test"
   },
   "engines": {
