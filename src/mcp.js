@@ -11,6 +11,11 @@ import {
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import {
+  DEFAULT_MCP_REQUEST_TIMEOUT_MS,
+  createMcpLifecycle,
+  resolvePositiveTimeoutMs,
+} from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
@@ -290,30 +295,97 @@ export async function handleMcpMessage(raw) {
   }
 }
 
-export async function startMcpStdioServer() {
-  const server = createMcpServer();
+export async function startMcpStdioServer(options = {}) {
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const registerSignals = options.registerSignals ?? true;
+  const requestTimeoutMs = resolvePositiveTimeoutMs(
+    options.requestTimeoutMs ?? process.env.DEVSTACK_MCP_REQUEST_TIMEOUT_MS,
+    DEFAULT_MCP_REQUEST_TIMEOUT_MS
+  );
+
+  const server = typeof options.createServerFn === "function" ? options.createServerFn() : createMcpServer();
   const sdkInput = new PassThrough();
-  const transport = new StdioServerTransport(sdkInput, process.stdout);
+  const transport =
+    typeof options.createTransportFn === "function"
+      ? options.createTransportFn(sdkInput, output)
+      : new StdioServerTransport(sdkInput, output);
 
   const pendingResponses = new Map();
+  let transportFailed = false;
+  let activeRequestPromise = Promise.resolve();
+
+  function rejectAllPending(reason) {
+    for (const [id, entry] of pendingResponses.entries()) {
+      clearTimeout(entry.timer);
+      pendingResponses.delete(id);
+      entry.reject(reason);
+    }
+  }
+
   const rawSend = transport.send.bind(transport);
   transport.send = async (message) => {
     await rawSend(message);
     if (message && typeof message === "object" && "id" in message && isValidRequestId(message.id)) {
-      const done = pendingResponses.get(message.id);
-      if (done) {
+      const entry = pendingResponses.get(message.id);
+      if (entry) {
+        clearTimeout(entry.timer);
         pendingResponses.delete(message.id);
-        done();
+        entry.resolve();
       }
     }
   };
 
   await server.connect(transport);
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const rl = createInterface({ input, crlfDelay: Infinity });
+
+  const prevOnError = transport.onerror;
+  transport.onerror = (transportErr) => {
+    transportFailed = true;
+    const error = transportErr instanceof Error ? transportErr : new Error(String(transportErr));
+    stderr.write(`[devstack-mcp] Transport error: ${error.message}\n`);
+    rejectAllPending(error);
+    rl.close();
+    prevOnError?.(transportErr);
+  };
+
+  const prevOnClose = transport.onclose;
+  transport.onclose = () => {
+    if (pendingResponses.size > 0) {
+      const closeErr = new Error("MCP transport closed before pending response completed");
+      closeErr.code = "MCP_TRANSPORT_CLOSED";
+      rejectAllPending(closeErr);
+    }
+    prevOnClose?.();
+  };
+
+  const lifecycle = createMcpLifecycle({
+    serviceName: "devstack-mcp",
+    rl,
+    stderr,
+    shutdownTimeoutMs: options.shutdownTimeoutMs,
+    processRef: options.processRef,
+    waitForDrain: () => activeRequestPromise.catch(() => {}),
+    onForceShutdown: () => {
+      const shutdownErr = new Error("MCP server shutdown deadline reached");
+      shutdownErr.code = "MCP_SHUTDOWN_TIMEOUT";
+      rejectAllPending(shutdownErr);
+      sdkInput.end();
+    },
+  });
+
+  if (registerSignals) {
+    lifecycle.attachSignals();
+  }
 
   try {
     for await (const line of rl) {
+      if (lifecycle.isShuttingDown() || transportFailed) {
+        break;
+      }
+
       const trimmed = line.trim();
       if (!trimmed) continue;
 
@@ -337,13 +409,52 @@ export async function startMcpStdioServer() {
         continue;
       }
 
-      const donePromise = new Promise((resolveDone) => {
-        pendingResponses.set(frame.id, resolveDone);
+      const donePromise = new Promise((resolveDone, rejectDone) => {
+        const timer = setTimeout(() => {
+          pendingResponses.delete(frame.id);
+          const timeoutErr = new Error(
+            `MCP request ${String(frame.id)} timed out after ${requestTimeoutMs}ms`
+          );
+          timeoutErr.code = "MCP_REQUEST_TIMEOUT";
+          rejectDone(timeoutErr);
+        }, requestTimeoutMs);
+        pendingResponses.set(frame.id, {
+          resolve: resolveDone,
+          reject: rejectDone,
+          timer,
+        });
       });
+
+      activeRequestPromise = donePromise;
       sdkInput.write(`${JSON.stringify(frame.message)}\n`);
-      await donePromise;
+
+      try {
+        await donePromise;
+      } catch (waitErr) {
+        const message = waitErr instanceof Error ? waitErr.message : String(waitErr);
+        stderr.write(`[devstack-mcp] Request ${String(frame.id)} failed: ${message}\n`);
+        if (waitErr && waitErr.code === "MCP_REQUEST_TIMEOUT" && !transportFailed && !lifecycle.isShuttingDown()) {
+          try {
+            await rawSend(err(frame.id, ErrorCode.InternalError, message));
+          } catch (sendErr) {
+            stderr.write(
+              `[devstack-mcp] Failed to send timeout error response: ${
+                sendErr instanceof Error ? sendErr.message : String(sendErr)
+              }\n`
+            );
+            break;
+          }
+          continue;
+        }
+        if (transportFailed || lifecycle.isShuttingDown()) {
+          break;
+        }
+      }
     }
   } finally {
+    lifecycle.detachSignals();
+    rejectAllPending(new Error("MCP stdio server stopped"));
+    rl.close();
     sdkInput.end();
     await server.close();
   }

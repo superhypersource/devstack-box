@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import { createHttpLifecycle, formatServerBindError } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { runPreflightChecks } from "./preflight.js";
@@ -310,11 +311,28 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
   const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+  const isDraining = typeof options.isDraining === "function" ? options.isDraining : () => false;
 
   const server = http.createServer(async (req, res) => {
     try {
       const host = validateHostHeader(req, server);
       const url = new URL(req.url || "/", `http://${host}`);
+
+      if (req.method === "GET" && url.pathname === "/health") {
+        const draining = Boolean(isDraining());
+        sendJson(
+          res,
+          draining ? 503 : 200,
+          {
+            status: draining ? "draining" : "ok",
+            ready: !draining,
+            draining,
+            service: "devstack-studio",
+          },
+          draining ? { Connection: "close" } : {}
+        );
+        return;
+      }
 
       if (req.method === "GET" && url.pathname === "/") {
         const htmlTemplate = await fs.readFile(UI_HTML_PATH, "utf8");
@@ -417,12 +435,45 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
   return server;
 }
 
-export async function startStudioServer({ port = 4173, outDir = process.cwd() } = {}) {
-  const server = createStudioServer(outDir);
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", resolve);
+export async function startStudioServer({
+  port = 4173,
+  outDir = process.cwd(),
+  shutdownTimeoutMs,
+  registerSignals = true,
+} = {}) {
+  let lifecycle = null;
+  const server = createStudioServer(outDir, {
+    isDraining: () => Boolean(lifecycle?.isDraining()),
   });
+  lifecycle = createHttpLifecycle(server, {
+    serviceName: "devstack-studio",
+    shutdownTimeoutMs,
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off("listening", onListening);
+        reject(new Error(formatServerBindError(err, { host: "127.0.0.1", port, serviceName: "devstack-studio" })));
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, "127.0.0.1");
+    });
+  } catch (err) {
+    lifecycle.detachSignals();
+    throw err;
+  }
+
+  if (registerSignals) {
+    lifecycle.attachSignals();
+  }
+  server.lifecycle = lifecycle;
+
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
   console.log(`\nDevStack Studio running at http://127.0.0.1:${actualPort}`);
