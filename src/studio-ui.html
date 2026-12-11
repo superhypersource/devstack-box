@@ -133,6 +133,34 @@
               </div>
             </section>
           </div>
+          <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-3 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-slate-300">Host Port Overrides</span>
+              <span class="text-[11px] text-slate-500">Leave blank for default</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1" for="port-frontend">Frontend Port</label>
+                <input id="port-frontend" type="number" min="1" max="65535" placeholder="3000"
+                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1" for="port-backend">Backend Port</label>
+                <input id="port-backend" type="number" min="1" max="65535" placeholder="8000"
+                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1" for="port-database">Database Port</label>
+                <input id="port-database" type="number" min="1" max="65535" placeholder="5432"
+                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1" for="port-ai">AI Port</label>
+                <input id="port-ai" type="number" min="1" max="65535" placeholder="11434"
+                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+            </div>
+          </div>
 
           <button id="generate-btn" type="button" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
             Generate Preview
@@ -148,6 +176,22 @@
             Scan Repo &amp; Build Bundle
           </button>
           <div id="scan-results" class="space-y-2 text-xs text-slate-300"></div>
+        </div>
+
+        <!-- Environment Preflight Status Panel -->
+        <div id="preflight-panel" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Environment Preflight</h2>
+              <p id="preflight-summary" class="text-[11px] text-slate-400">Checking Docker, Compose, and host ports...</p>
+            </div>
+            <button id="preflight-btn" type="button"
+              class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700">
+              Check Environment
+            </button>
+          </div>
+          <div id="preflight-checks" class="space-y-1.5 text-xs"></div>
+          <div id="preflight-ports" class="flex flex-wrap gap-1.5 text-[11px]"></div>
         </div>
 
         <!-- Shared Project Name & Status -->
@@ -249,6 +293,19 @@
           (isPack ? "font-semibold bg-sky-500 text-slate-950" : "font-medium text-slate-400 hover:text-slate-200");
       }
 
+      function getEffectiveStack() {
+        if (activeSource.type === "pack" && activeSource.packId) {
+          const pack = catalogData?.packs?.[activeSource.packId];
+          if (pack?.stack) return pack.stack;
+        }
+        return {
+          frontend: document.getElementById("sel-frontend").value,
+          backend: document.getElementById("sel-backend").value,
+          database: document.getElementById("sel-database").value,
+          ai: document.getElementById("sel-ai").value,
+        };
+      }
+
       function clearPackState(nextType = "custom", detail = "") {
         activeSource = {
           type: nextType,
@@ -256,6 +313,7 @@
           detail: detail || document.getElementById("project-name").value.trim() || "my-devstack",
         };
         setBuilderModeUI("custom");
+        updatePortPlaceholders();
         updateActiveBundleBar();
       }
 
@@ -273,6 +331,7 @@
           packId,
           detail: getShortPackName(packId),
         };
+        updatePortPlaceholders();
         updateActiveBundleBar();
         return true;
       }
@@ -350,6 +409,101 @@
         });
       });
 
+      function collectPortOverrides() {
+        const ports = {};
+        for (const key of ["frontend", "backend", "database", "ai"]) {
+          const val = document.getElementById("port-" + key).value.trim();
+          if (val !== "") {
+            ports[key] = Number(val);
+          }
+        }
+        return Object.keys(ports).length > 0 ? ports : undefined;
+      }
+
+      function updatePortPlaceholders() {
+        if (!catalogData) return;
+        const effectiveStack = getEffectiveStack();
+        for (const cat of ["frontend", "backend", "database", "ai"]) {
+          const selectedId = effectiveStack[cat];
+          const opt = (catalogData.options[cat] || []).find((o) => o.id === selectedId);
+          const input = document.getElementById("port-" + cat);
+          input.placeholder = opt && opt.port ? String(opt.port) : "—";
+          input.disabled = !opt || !opt.port;
+        }
+      }
+
+      function renderPreflight(report) {
+        const summaryEl = document.getElementById("preflight-summary");
+        summaryEl.textContent = report.summary || "";
+        summaryEl.className = "text-[11px] " + (report.ok ? "text-emerald-400" : "text-amber-300");
+
+        const checksEl = document.getElementById("preflight-checks");
+        checksEl.replaceChildren();
+        for (const check of report.checks || []) {
+          const row = document.createElement("div");
+          row.className = "rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 space-y-1";
+
+          const top = document.createElement("div");
+          top.className = "flex items-center justify-between gap-2";
+          const nameEl = document.createElement("span");
+          nameEl.className = "font-medium text-slate-200";
+          nameEl.textContent = check.name;
+          const badge = document.createElement("span");
+          badge.className =
+            "rounded px-1.5 py-0.5 text-[10px] font-semibold " +
+            (check.ok ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300");
+          badge.textContent = check.ok ? "PASS" : "FAIL";
+          top.append(nameEl, badge);
+
+          const detailEl = document.createElement("p");
+          detailEl.className = "text-[11px] text-slate-400";
+          detailEl.textContent = check.detail || "";
+          row.append(top, detailEl);
+
+          if (!check.ok && check.remediation) {
+            const fixEl = document.createElement("p");
+            fixEl.className = "text-[11px] text-amber-300";
+            fixEl.textContent = "Fix: " + check.remediation;
+            row.appendChild(fixEl);
+          }
+          checksEl.appendChild(row);
+        }
+
+        const portsEl = document.getElementById("preflight-ports");
+        portsEl.replaceChildren();
+        for (const p of report.ports || []) {
+          const pill = document.createElement("span");
+          pill.className =
+            "rounded-md border px-2 py-1 font-mono " +
+            (p.available
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              : "border-rose-500/40 bg-rose-500/15 text-rose-300");
+          pill.title = p.remediation || p.detail || "";
+          pill.textContent = `${p.label}:${p.port} ${p.available ? "free" : "in use"}`;
+          portsEl.appendChild(pill);
+        }
+      }
+
+      async function runPreflight() {
+        const summaryEl = document.getElementById("preflight-summary");
+        summaryEl.textContent = "Checking Docker, Compose, and host ports...";
+        summaryEl.className = "text-[11px] text-slate-400";
+        try {
+          const effectiveStack = getEffectiveStack();
+          const report = await postJson("/api/preflight", {
+            frontend: effectiveStack.frontend,
+            backend: effectiveStack.backend,
+            database: effectiveStack.database,
+            ai: effectiveStack.ai,
+            ports: collectPortOverrides(),
+          });
+          renderPreflight(report);
+        } catch (err) {
+          summaryEl.textContent = "Preflight error: " + err.message;
+          summaryEl.className = "text-[11px] text-rose-400";
+        }
+      }
+
       async function loadCatalog() {
         const res = await fetch("/api/catalog");
         catalogData = await res.json();
@@ -381,6 +535,9 @@
             opt.textContent = o.label;
             sel.appendChild(opt);
           }
+          document.getElementById("port-" + cat).addEventListener("change", () => {
+            triggerGenerate(false);
+          });
         });
         document.getElementById("sel-frontend").value = "tailwind";
         document.getElementById("sel-backend").value = "fastapi";
@@ -433,6 +590,7 @@
         document.getElementById(id).addEventListener("change", () => {
           document.getElementById("preset-select").value = "";
           clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
+          runPreflight();
         });
       });
 
@@ -461,6 +619,7 @@
         try {
           const projectName = document.getElementById("project-name").value.trim() || "my-devstack";
           const isPack = activeSource.type === "pack" && Boolean(activeSource.packId);
+          const ports = collectPortOverrides();
           const payload = isPack
             ? {
                 mode: "pack",
@@ -468,6 +627,7 @@
                 pack: activeSource.packId,
                 brandName: document.getElementById("brand-name").value.trim() || undefined,
                 contact: document.getElementById("contact-phone").value.trim() || undefined,
+                ports,
                 writeToDisk,
                 overwrite,
               }
@@ -478,6 +638,7 @@
                 backend: document.getElementById("sel-backend").value,
                 database: document.getElementById("sel-database").value,
                 ai: document.getElementById("sel-ai").value,
+                ports,
                 writeToDisk,
                 overwrite,
               };
@@ -485,6 +646,7 @@
           renderFiles(data.files);
           updateActiveBundleBar();
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
+          await runPreflight();
         } catch (err) {
           if (writeToDisk && !overwrite && err.status === 409 && err.data?.code === "DIR_NOT_EMPTY") {
             const confirmed = window.confirm(
@@ -521,6 +683,7 @@
       });
 
       document.getElementById("write-btn").addEventListener("click", () => triggerGenerate(true));
+      document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
         try {
@@ -558,6 +721,7 @@
             <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
           `;
           setStatus("Repository scanned & container bundle generated");
+          await runPreflight();
         } catch (err) {
           setStatus(err.message, true);
         }
