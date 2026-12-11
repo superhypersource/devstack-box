@@ -28,10 +28,15 @@
   --emerald: #10b981;
   --emerald-bright: #34d399;
   --emerald-light: #6ee7b7;
+  --emerald-soft: rgba(16, 185, 129, 0.14);
+  --emerald-border: rgba(16, 185, 129, 0.35);
   --violet: #a78bfa;
   --violet-border: #8b5cf6;
   --amber: #fcd34d;
   --rose: #fb7185;
+  --rose-light: #fda4af;
+  --rose-soft: rgba(251, 113, 133, 0.15);
+  --rose-border: rgba(251, 113, 133, 0.4);
   --focus-ring: rgba(56, 189, 248, 0.45);
 
   /* Typography */
@@ -133,6 +138,11 @@ textarea:focus-visible,
 }
 
 /* Shared typography helpers */
+.text-2xs {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
 .text-xs {
   font-size: 0.75rem;
   line-height: 1rem;
@@ -195,6 +205,10 @@ textarea:focus-visible,
   color: var(--text-secondary);
 }
 
+.text-muted {
+  color: var(--text-muted);
+}
+
 .text-sky {
   color: var(--sky);
 }
@@ -254,6 +268,10 @@ textarea:focus-visible,
 
 .space-y-1 > * + * {
   margin-top: var(--space-1);
+}
+
+.space-y-1-5 > * + * {
+  margin-top: var(--space-1-5);
 }
 
 .space-y-2 > * + * {
@@ -530,9 +548,99 @@ textarea:focus-visible,
   border-color: var(--sky);
 }
 
+.studio-control:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .studio-textarea {
   resize: vertical;
   min-height: 4.5rem;
+}
+
+.studio-subcard {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background-color: var(--bg-panel);
+  padding: var(--space-3-5);
+}
+
+.studio-subcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.preflight-summary {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  color: var(--text-secondary);
+}
+
+.preflight-summary.is-ok {
+  color: var(--emerald-bright);
+}
+
+.preflight-summary.is-warn {
+  color: var(--amber);
+}
+
+.preflight-summary.is-error {
+  color: var(--rose);
+}
+
+.preflight-check-row {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background-color: var(--bg-void);
+  padding: var(--space-2) var(--space-3);
+}
+
+.preflight-badge {
+  border-radius: var(--radius-sm);
+  padding: 0.125rem var(--space-1-5);
+  font-size: 0.625rem;
+  line-height: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.preflight-badge.is-pass {
+  background-color: var(--emerald-soft);
+  color: var(--emerald-light);
+}
+
+.preflight-badge.is-fail {
+  background-color: var(--rose-soft);
+  color: var(--rose-light);
+}
+
+.preflight-ports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+.port-pill {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  padding: var(--space-1) var(--space-2);
+  font-family: var(--font-mono);
+}
+
+.port-pill.is-free {
+  border-color: var(--emerald-border);
+  background-color: var(--emerald-soft);
+  color: var(--emerald-light);
+}
+
+.port-pill.is-busy {
+  border-color: var(--rose-border);
+  background-color: var(--rose-soft);
+  color: var(--rose-light);
 }
 
 .form-grid-2 {

@@ -79,6 +79,34 @@
               <select id="sel-ai" class="studio-control"></select>
             </div>
           </div>
+          <div class="studio-subcard space-y-2">
+            <div class="studio-subcard-head">
+              <span class="text-xs font-medium text-body">Host Port Overrides</span>
+              <span class="text-2xs text-muted">Leave blank for default</span>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label" for="port-frontend">Frontend Port</label>
+                <input id="port-frontend" type="number" min="1" max="65535" placeholder="3000"
+                  class="studio-control" />
+              </div>
+              <div>
+                <label class="field-label" for="port-backend">Backend Port</label>
+                <input id="port-backend" type="number" min="1" max="65535" placeholder="8000"
+                  class="studio-control" />
+              </div>
+              <div>
+                <label class="field-label" for="port-database">Database Port</label>
+                <input id="port-database" type="number" min="1" max="65535" placeholder="5432"
+                  class="studio-control" />
+              </div>
+              <div>
+                <label class="field-label" for="port-ai">AI Port</label>
+                <input id="port-ai" type="number" min="1" max="65535" placeholder="11434"
+                  class="studio-control" />
+              </div>
+            </div>
+          </div>
           <button id="generate-btn" class="btn btn-primary">
             Generate Preview
           </button>
@@ -93,6 +121,21 @@
             Scan Repo &amp; Build Bundle
           </button>
           <div id="scan-results" class="space-y-2 text-xs text-body"></div>
+        </div>
+
+        <!-- Environment Preflight Status Panel -->
+        <div id="preflight-panel" class="studio-subcard space-y-3">
+          <div class="studio-subcard-head">
+            <div>
+              <h2 class="text-xs font-semibold uppercase tracking-wider text-body">Environment Preflight</h2>
+              <p id="preflight-summary" class="preflight-summary">Checking Docker, Compose, and host ports...</p>
+            </div>
+            <button id="preflight-btn" type="button" class="btn btn-secondary">
+              Check Environment
+            </button>
+          </div>
+          <div id="preflight-checks" class="space-y-1-5 text-xs"></div>
+          <div id="preflight-ports" class="preflight-ports"></div>
         </div>
 
         <!-- Shared Project Name & Status -->
@@ -189,6 +232,93 @@
         });
       });
 
+      function collectPortOverrides() {
+        const ports = {};
+        for (const key of ["frontend", "backend", "database", "ai"]) {
+          const val = document.getElementById("port-" + key).value.trim();
+          if (val !== "") {
+            ports[key] = Number(val);
+          }
+        }
+        return Object.keys(ports).length > 0 ? ports : undefined;
+      }
+
+      function updatePortPlaceholders() {
+        if (!catalogData) return;
+        for (const cat of ["frontend", "backend", "database", "ai"]) {
+          const selectedId = document.getElementById("sel-" + cat).value;
+          const opt = (catalogData.options[cat] || []).find((o) => o.id === selectedId);
+          const input = document.getElementById("port-" + cat);
+          input.placeholder = opt && opt.port ? String(opt.port) : "—";
+          input.disabled = !opt || !opt.port;
+        }
+      }
+
+      function renderPreflight(report) {
+        const summaryEl = document.getElementById("preflight-summary");
+        summaryEl.textContent = report.summary || "";
+        summaryEl.className = "preflight-summary " + (report.ok ? "is-ok" : "is-warn");
+
+        const checksEl = document.getElementById("preflight-checks");
+        checksEl.replaceChildren();
+        for (const check of report.checks || []) {
+          const row = document.createElement("div");
+          row.className = "preflight-check-row space-y-1";
+
+          const top = document.createElement("div");
+          top.className = "studio-subcard-head";
+          const nameEl = document.createElement("span");
+          nameEl.className = "font-medium text-body";
+          nameEl.textContent = check.name;
+          const badge = document.createElement("span");
+          badge.className = "preflight-badge " + (check.ok ? "is-pass" : "is-fail");
+          badge.textContent = check.ok ? "PASS" : "FAIL";
+          top.append(nameEl, badge);
+
+          const detailEl = document.createElement("p");
+          detailEl.className = "text-2xs text-secondary";
+          detailEl.textContent = check.detail || "";
+          row.append(top, detailEl);
+
+          if (!check.ok && check.remediation) {
+            const fixEl = document.createElement("p");
+            fixEl.className = "text-2xs text-amber";
+            fixEl.textContent = "Fix: " + check.remediation;
+            row.appendChild(fixEl);
+          }
+          checksEl.appendChild(row);
+        }
+
+        const portsEl = document.getElementById("preflight-ports");
+        portsEl.replaceChildren();
+        for (const p of report.ports || []) {
+          const pill = document.createElement("span");
+          pill.className = "port-pill " + (p.available ? "is-free" : "is-busy");
+          pill.title = p.remediation || p.detail || "";
+          pill.textContent = `${p.label}:${p.port} ${p.available ? "free" : "in use"}`;
+          portsEl.appendChild(pill);
+        }
+      }
+
+      async function runPreflight() {
+        const summaryEl = document.getElementById("preflight-summary");
+        summaryEl.textContent = "Checking Docker, Compose, and host ports...";
+        summaryEl.className = "preflight-summary";
+        try {
+          const report = await postJson("/api/preflight", {
+            frontend: document.getElementById("sel-frontend").value,
+            backend: document.getElementById("sel-backend").value,
+            database: document.getElementById("sel-database").value,
+            ai: document.getElementById("sel-ai").value,
+            ports: collectPortOverrides(),
+          });
+          renderPreflight(report);
+        } catch (err) {
+          summaryEl.textContent = "Preflight error: " + err.message;
+          summaryEl.className = "preflight-summary is-error";
+        }
+      }
+
       async function loadCatalog() {
         const res = await fetch("/api/catalog");
         catalogData = await res.json();
@@ -210,11 +340,20 @@
           sel.innerHTML = catalogData.options[cat]
             .map((o) => `<option value="${o.id}">${o.label}</option>`)
             .join("");
+          sel.addEventListener("change", () => {
+            updatePortPlaceholders();
+            runPreflight();
+          });
+          document.getElementById("port-" + cat).addEventListener("change", () => {
+            triggerGenerate(false);
+          });
         });
         document.getElementById("sel-frontend").value = "tailwind";
         document.getElementById("sel-backend").value = "fastapi";
         document.getElementById("sel-ai").value = "ollama";
+        updatePortPlaceholders();
         await triggerGenerate(false);
+        await runPreflight();
       }
 
       document.getElementById("preset-select").addEventListener("change", async (e) => {
@@ -226,7 +365,9 @@
         document.getElementById("sel-backend").value = p.backend;
         document.getElementById("sel-database").value = p.database;
         document.getElementById("sel-ai").value = p.ai;
+        updatePortPlaceholders();
         await triggerGenerate(false);
+        await runPreflight();
       });
 
       document.getElementById("pack-select").addEventListener("change", async (e) => {
@@ -241,7 +382,9 @@
         document.getElementById("sel-backend").value = pack.stack.backend;
         document.getElementById("sel-database").value = pack.stack.database;
         document.getElementById("sel-ai").value = pack.stack.ai;
+        updatePortPlaceholders();
         await triggerGenerate(false);
+        await runPreflight();
       });
 
       async function triggerGenerate(writeToDisk, overwrite = false) {
@@ -255,11 +398,13 @@
             backend: document.getElementById("sel-backend").value,
             database: document.getElementById("sel-database").value,
             ai: document.getElementById("sel-ai").value,
+            ports: collectPortOverrides(),
             writeToDisk,
             overwrite,
           });
           renderFiles(data.files);
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
+          await runPreflight();
         } catch (err) {
           if (writeToDisk && !overwrite && err.status === 409 && err.data?.code === "DIR_NOT_EMPTY") {
             const confirmed = window.confirm(
@@ -278,6 +423,7 @@
 
       document.getElementById("generate-btn").addEventListener("click", () => triggerGenerate(false));
       document.getElementById("write-btn").addEventListener("click", () => triggerGenerate(true));
+      document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
         try {
