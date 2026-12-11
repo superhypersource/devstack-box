@@ -1038,3 +1038,35 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.rm(scanDir, { recursive: true, force: true });
   }
 });
+
+test("Browser Studio UI includes active highlight, truncation, copy button, loading helper, and mobile layout polish", async () => {
+  const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+
+  // Header mobile wrapping and non-wrapping buttons
+  assert.match(html, /<header[^>]*flex-wrap[^>]*gap-3/);
+  assert.match(html, /id="download-btn"[^>]*whitespace-nowrap/);
+  assert.match(html, /id="write-btn"[^>]*whitespace-nowrap/);
+
+  // Neutral scan-path placeholder without personal or OS-specific paths
+  assert.match(html, /id="scan-path"[^>]*placeholder="\.\/my-project or owner\/repo"/);
+  assert.equal(/[A-Z]:\\/.test(html), false);
+
+  // Preview pane: unwrapped horizontal-scrolling code + Copy button
+  assert.match(html, /id="copy-btn"/);
+  assert.match(html, /id="file-content"[^>]*overflow-x-auto[^>]*whitespace-pre(?!-wrap)/);
+  assert.equal(html.includes("whitespace-pre-wrap"), false);
+
+  // File list truncation, tooltips, and active highlight with aria-current
+  assert.match(html, /truncate overflow-hidden/);
+  assert.match(html, /btn\.title = name/);
+  assert.match(html, /aria-current/);
+  assert.match(html, /scrollIntoView/);
+
+  // Shared async loading helper with active labels
+  assert.match(html, /async function withLoading/);
+  assert.match(html, /Planning\.\.\./);
+  assert.match(html, /Generating\.\.\./);
+  assert.match(html, /Scanning\.\.\./);
+  assert.match(html, /Writing\.\.\./);
+});
+
