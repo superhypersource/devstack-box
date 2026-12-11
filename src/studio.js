@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
 
@@ -50,7 +51,13 @@ export function createStudioServer(defaultOutDir = process.cwd()) {
       }
 
       if (req.method === "GET" && url.pathname === "/api/catalog") {
-        sendJson(res, 200, { options: STACK_OPTIONS, presets: PRESETS });
+        const packs = Object.fromEntries(
+          Object.entries(BUSINESS_PACKS).map(([id, p]) => [
+            id,
+            { label: p.label, defaultBrand: p.defaultBrand, stack: p.stack },
+          ])
+        );
+        sendJson(res, 200, { options: STACK_OPTIONS, presets: PRESETS, packs });
         return;
       }
 
@@ -70,7 +77,14 @@ export function createStudioServer(defaultOutDir = process.cwd()) {
 
       if (req.method === "POST" && url.pathname === "/api/generate") {
         const body = await readJsonBody(req);
-        const files = generateStackFiles(body);
+        const files = body.pack
+          ? generateBusinessPackFiles({
+              packId: body.pack,
+              projectName: body.projectName || body.pack,
+              brandName: body.brandName,
+              contact: body.contact,
+            })
+          : generateStackFiles(body);
         let writtenTo = null;
         if (body.writeToDisk) {
           writtenTo = await writeBundle(

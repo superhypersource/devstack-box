@@ -44,9 +44,19 @@
 
         <!-- Custom Builder Panel -->
         <div id="panel-custom" class="hidden space-y-3">
-          <div>
-            <label class="block text-xs text-slate-400 mb-1">Quick Preset</label>
-            <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"></select>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Quick Preset</label>
+              <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"></select>
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Business Pack (White-Label)</label>
+              <select id="pack-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"></select>
+            </div>
+          </div>
+          <div id="brand-row" class="hidden">
+            <label class="block text-xs text-slate-400 mb-1">Business Brand Name</label>
+            <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" />
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
@@ -73,8 +83,8 @@
 
         <!-- Repo Scanner Panel -->
         <div id="panel-scan" class="hidden space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Local Repository Folder Path</label>
-          <input id="scan-path" type="text" placeholder="e.g. C:\Users\amits\my-project"
+          <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
+          <input id="scan-path" type="text" placeholder="e.g. C:\Users\amits\my-project or superhypersource/repostitch"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
           <button id="scan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
             Scan Repo &amp; Build Bundle
@@ -172,6 +182,12 @@
           presetSel.innerHTML += `<option value="${k}">${v.label}</option>`;
         }
 
+        const packSel = document.getElementById("pack-select");
+        packSel.innerHTML = '<option value="">-- None --</option>';
+        for (const [k, v] of Object.entries(catalogData.packs || {})) {
+          packSel.innerHTML += `<option value="${k}">${v.label}</option>`;
+        }
+
         ["frontend", "backend", "database", "ai"].forEach((cat) => {
           const sel = document.getElementById("sel-" + cat);
           sel.innerHTML = catalogData.options[cat]
@@ -187,6 +203,8 @@
       document.getElementById("preset-select").addEventListener("change", async (e) => {
         const p = catalogData.presets[e.target.value];
         if (!p) return;
+        document.getElementById("pack-select").value = "";
+        document.getElementById("brand-row").classList.add("hidden");
         document.getElementById("sel-frontend").value = p.frontend;
         document.getElementById("sel-backend").value = p.backend;
         document.getElementById("sel-database").value = p.database;
@@ -194,10 +212,28 @@
         await triggerGenerate(false);
       });
 
+      document.getElementById("pack-select").addEventListener("change", async (e) => {
+        const packId = e.target.value;
+        document.getElementById("brand-row").classList.toggle("hidden", !packId);
+        const pack = (catalogData.packs || {})[packId];
+        if (!pack) return;
+        document.getElementById("preset-select").value = "";
+        document.getElementById("project-name").value = packId;
+        document.getElementById("brand-name").value = pack.defaultBrand;
+        document.getElementById("sel-frontend").value = pack.stack.frontend;
+        document.getElementById("sel-backend").value = pack.stack.backend;
+        document.getElementById("sel-database").value = pack.stack.database;
+        document.getElementById("sel-ai").value = pack.stack.ai;
+        await triggerGenerate(false);
+      });
+
       async function triggerGenerate(writeToDisk) {
         try {
+          const activePack = document.getElementById("pack-select").value;
           const data = await postJson("/api/generate", {
             projectName: document.getElementById("project-name").value.trim() || "my-devstack",
+            pack: activePack || undefined,
+            brandName: document.getElementById("brand-name").value.trim() || undefined,
             frontend: document.getElementById("sel-frontend").value,
             backend: document.getElementById("sel-backend").value,
             database: document.getElementById("sel-database").value,

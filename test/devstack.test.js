@@ -10,8 +10,9 @@ import { PRESETS } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
 import { parseArgs } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
-import { scanRepository } from "../src/scanner.js";
+import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
+import { generateBusinessPackFiles } from "../src/packs.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve("bin/devstack.js");
@@ -279,4 +280,63 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
+});
+
+test("Business-in-a-Box packs support white-label branding and CLI --pack", async () => {
+  const clinic = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "sharma-clinic",
+    brandName: "Sharma Health Clinic",
+    contact: "+91-99999-11111",
+  });
+  assert.match(clinic["frontend/index.html"], /Sharma Health Clinic/);
+  assert.match(clinic["frontend/index.html"], /\+91-99999-11111/);
+  assert.match(clinic["backend/main.py"], /\/api\/receptionist/);
+  assert.match(clinic["db/init.sql"], /CREATE TABLE IF NOT EXISTS appointments/);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-"));
+  try {
+    const res = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--pack",
+      "dukaan-box",
+      "--brand",
+      "Gupta Kirana",
+      "--name",
+      "gupta-store",
+      "--out",
+      tmpDir,
+    ]);
+    assert.match(res.stdout, /Created Business Pack "dukaan-box"/);
+    const html = await fs.readFile(path.join(tmpDir, "gupta-store/frontend/index.html"), "utf8");
+    assert.match(html, /Gupta Kirana/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () => {
+  assert.equal(
+    resolveGitHubCloneUrl("superhypersource/repostitch"),
+    "https://github.com/superhypersource/repostitch.git"
+  );
+  assert.equal(
+    resolveGitHubCloneUrl("https://github.com/superhypersource/devstack-box"),
+    "https://github.com/superhypersource/devstack-box"
+  );
+  assert.equal(resolveGitHubCloneUrl("./local-folder"), null);
+
+  const scanned = await scanRepository("superhypersource/demo-fastapi", {
+    cloneFn: async (_url, destDir) => {
+      await fs.writeFile(
+        path.join(destDir, "requirements.txt"),
+        "fastapi\nuvicorn\nchromadb\n",
+        "utf8"
+      );
+    },
+  });
+  assert.equal(scanned.sourceType, "github");
+  assert.equal(scanned.detected.projectName, "demo-fastapi");
+  assert.equal(scanned.detected.backend, "fastapi");
+  assert.equal(scanned.detected.ai, "chromadb");
 });

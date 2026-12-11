@@ -17,6 +17,12 @@ A modular CLI & boilerplate generator that turns Frontend, Backend, Database, an
 - `universal-ai` — Wired Tailwind Chat UI + FastAPI `/api/chat` + Ollama Local LLM
 - `api-microservice` — Go Gin + Redis
 
+## Business-in-a-Box Packs (White-Label)
+
+- `clinic-box` — Patient Appointment Portal + FastAPI + Postgres + AI Receptionist
+- `dukaan-box` — Retail Inventory & Billing + Express + Postgres
+- `coaching-box` — Student Portal + Doubt Solver AI + Postgres
+
 ## Usage
 
 Launch the Browser Studio UI:
@@ -25,10 +31,16 @@ Launch the Browser Studio UI:
 node ./bin/devstack.js --ui
 ```
 
-Scan an existing repository and generate container files:
+Scan a local folder or GitHub repository (`owner/repo` or URL):
 
 ```bash
-node ./bin/devstack.js --scan ./path/to/repo --write
+node ./bin/devstack.js --scan superhypersource/repostitch --write
+```
+
+Generate a white-labeled Business Pack:
+
+```bash
+node ./bin/devstack.js --pack clinic-box --brand "Sharma Health Clinic" --name sharma-clinic
 ```
 
 Run interactive wizard:

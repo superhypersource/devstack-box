@@ -1,0 +1,389 @@
+import { generateStackFiles } from "./generators.js";
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export const BUSINESS_PACKS = {
+  "clinic-box": {
+    label: "Clinic / Hospital Pack (Appointments + Postgres + Local AI Receptionist)",
+    defaultBrand: "CarePlus Clinic",
+    defaultContact: "+91-98000-00001",
+    stack: {
+      frontend: "bootstrap",
+      backend: "fastapi",
+      database: "postgres",
+      ai: "ollama",
+    },
+    buildOverlay: ({ brand, contact }) => {
+      const safeBrand = escapeHtml(brand);
+      const safeContact = escapeHtml(contact);
+      return {
+        "db/init.sql": `CREATE TABLE IF NOT EXISTS appointments (
+  id SERIAL PRIMARY KEY,
+  patient_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  visit_date TEXT NOT NULL,
+  notes TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+`,
+        "backend/main.py": `import os
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+app = FastAPI(title="${brand.replace(/"/g, "")} API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+APPOINTMENTS = []
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+
+
+class AppointmentIn(BaseModel):
+    patient_name: str
+    phone: str
+    visit_date: str
+    notes: str = ""
+
+
+class QuestionIn(BaseModel):
+    prompt: str
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "pack": "clinic-box", "brand": "${brand.replace(/"/g, "")}"}
+
+
+@app.get("/api/appointments")
+def list_appointments():
+    return {"items": APPOINTMENTS}
+
+
+@app.post("/api/appointments")
+def create_appointment(item: AppointmentIn):
+    record = {"id": len(APPOINTMENTS) + 1, **item.model_dump()}
+    APPOINTMENTS.append(record)
+    return record
+
+
+@app.post("/api/receptionist")
+async def ai_receptionist(body: QuestionIn):
+    system = "You are the polite clinic receptionist for ${brand.replace(/"/g, "")}. Contact: ${contact.replace(/"/g, "")}."
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
+            )
+            resp.raise_for_status()
+            return {"reply": resp.json().get("response", "")}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
+`,
+        "frontend/index.html": `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${safeBrand} — Patient Portal</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  </head>
+  <body class="bg-light">
+    <nav class="navbar navbar-dark bg-primary mb-4">
+      <div class="container">
+        <span class="navbar-brand fw-bold">${safeBrand}</span>
+        <span class="text-white-50 small">Helpline: ${safeContact}</span>
+      </div>
+    </nav>
+    <main class="container">
+      <div class="row g-4">
+        <div class="col-md-6">
+          <div class="card shadow-sm p-4">
+            <h2 class="h5 mb-3">Book Appointment</h2>
+            <form id="appt-form" class="vstack gap-2">
+              <input id="p-name" class="form-control" placeholder="Patient Name" required />
+              <input id="p-phone" class="form-control" placeholder="Phone / WhatsApp" required />
+              <input id="p-date" type="date" class="form-control" required />
+              <button class="btn btn-primary">Confirm Booking</button>
+            </form>
+            <div id="appt-status" class="small text-success mt-2"></div>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <div class="card shadow-sm p-4">
+            <h2 class="h5 mb-3">AI Clinic Receptionist (Offline)</h2>
+            <form id="ai-form" class="d-flex gap-2">
+              <input id="ai-q" class="form-control" placeholder="OPD timings, doctor info..." required />
+              <button class="btn btn-dark">Ask</button>
+            </form>
+            <p id="ai-a" class="mt-3 small text-secondary"></p>
+          </div>
+        </div>
+      </div>
+    </main>
+    <script>
+      document.getElementById("appt-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const res = await fetch("http://localhost:8000/api/appointments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            patient_name: document.getElementById("p-name").value,
+            phone: document.getElementById("p-phone").value,
+            visit_date: document.getElementById("p-date").value,
+          }),
+        });
+        const data = await res.json();
+        document.getElementById("appt-status").textContent = "Booked #" + data.id + " for " + data.patient_name;
+      });
+      document.getElementById("ai-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const res = await fetch("http://localhost:8000/api/receptionist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: document.getElementById("ai-q").value }),
+        });
+        const data = await res.json();
+        document.getElementById("ai-a").textContent = data.reply || data.detail;
+      });
+    </script>
+  </body>
+</html>
+`,
+      };
+    },
+  },
+
+  "dukaan-box": {
+    label: "Retail / Dukaan Pack (Inventory + Billing + Low-Stock Alerts)",
+    defaultBrand: "Apna Dukaan Store",
+    defaultContact: "+91-98000-00002",
+    stack: {
+      frontend: "tailwind",
+      backend: "express",
+      database: "postgres",
+      ai: "none",
+    },
+    buildOverlay: ({ brand, contact }) => {
+      const safeBrand = escapeHtml(brand);
+      const safeContact = escapeHtml(contact);
+      return {
+        "db/init.sql": `CREATE TABLE IF NOT EXISTS products (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  sku TEXT UNIQUE NOT NULL,
+  stock INTEGER NOT NULL DEFAULT 0,
+  price NUMERIC(10,2) NOT NULL DEFAULT 0
+);
+`,
+        "backend/server.js": `import express from "express";
+import cors from "cors";
+
+const app = express();
+const port = Number(process.env.PORT || 5000);
+app.use(cors());
+app.use(express.json());
+
+const inventory = [
+  { id: 1, name: "Basmati Rice 5kg", sku: "RICE-5K", stock: 4, price: 480 },
+  { id: 2, name: "Mustard Oil 1L", sku: "OIL-1L", stock: 18, price: 165 },
+];
+
+app.get("/health", (_req, res) => {
+  res.json({ status: "ok", pack: "dukaan-box", brand: "${brand.replace(/"/g, "")}" });
+});
+
+app.get("/api/products", (_req, res) => res.json({ items: inventory }));
+
+app.post("/api/products", (req, res) => {
+  const item = { id: inventory.length + 1, ...req.body };
+  inventory.push(item);
+  res.status(201).json(item);
+});
+
+app.get("/api/alerts/low-stock", (_req, res) => {
+  res.json({ lowStock: inventory.filter((p) => Number(p.stock) <= 5) });
+});
+
+app.listen(port, "0.0.0.0", () => {
+  console.log("Dukaan API listening on port " + port);
+});
+`,
+        "frontend/index.html": `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeBrand} — Inventory &amp; Billing</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="min-h-screen bg-slate-950 text-slate-100 p-6">
+    <div class="max-w-3xl mx-auto space-y-6">
+      <header class="flex items-center justify-between border-b border-slate-800 pb-4">
+        <div>
+          <h1 class="text-2xl font-bold text-amber-400">${safeBrand}</h1>
+          <p class="text-xs text-slate-400">Dukaan-in-a-Box &bull; Support: ${safeContact}</p>
+        </div>
+        <button id="refresh-btn" class="rounded bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950">Load Inventory</button>
+      </header>
+      <div id="items" class="grid gap-3"></div>
+    </div>
+    <script>
+      async function loadProducts() {
+        const res = await fetch("http://localhost:5000/api/products");
+        const data = await res.json();
+        document.getElementById("items").innerHTML = data.items
+          .map((i) => \`<div class="rounded-lg border border-slate-800 bg-slate-900 p-4 flex justify-between"><div><p class="font-semibold">\${i.name}</p><p class="text-xs text-slate-400">SKU: \${i.sku}</p></div><div class="text-right"><p class="text-amber-300 font-bold">Rs. \${i.price}</p><p class="text-xs \${i.stock <= 5 ? "text-rose-400" : "text-emerald-400"}">Stock: \${i.stock}</p></div></div>\`)
+          .join("");
+      }
+      document.getElementById("refresh-btn").addEventListener("click", loadProducts);
+      loadProducts();
+    </script>
+  </body>
+</html>
+`,
+      };
+    },
+  },
+
+  "coaching-box": {
+    label: "Coaching / School Pack (Student Portal + Doubt Solver AI + Postgres)",
+    defaultBrand: "Apex Coaching Academy",
+    defaultContact: "+91-98000-00003",
+    stack: {
+      frontend: "tailwind",
+      backend: "fastapi",
+      database: "postgres",
+      ai: "ollama",
+    },
+    buildOverlay: ({ brand, contact }) => {
+      const safeBrand = escapeHtml(brand);
+      const safeContact = escapeHtml(contact);
+      return {
+        "db/init.sql": `CREATE TABLE IF NOT EXISTS study_notes (
+  id SERIAL PRIMARY KEY,
+  subject TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL
+);
+`,
+        "backend/main.py": `import os
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+app = FastAPI(title="${brand.replace(/"/g, "")} Portal API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+
+
+class DoubtRequest(BaseModel):
+    prompt: str
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "pack": "coaching-box", "brand": "${brand.replace(/"/g, "")}"}
+
+
+@app.post("/api/doubt-solver")
+async def solve_doubt(body: DoubtRequest):
+    system = "You are a helpful AI tutor at ${brand.replace(/"/g, "")}. Explain clearly step by step."
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
+            )
+            resp.raise_for_status()
+            return {"reply": resp.json().get("response", "")}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
+`,
+        "frontend/index.html": `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeBrand} — Student AI Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="min-h-screen bg-slate-950 text-slate-100 p-6 flex items-center justify-center">
+    <div class="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <h1 class="text-2xl font-bold text-violet-400">${safeBrand}</h1>
+          <p class="text-xs text-slate-400">Student Doubt Solver &bull; Helpdesk: ${safeContact}</p>
+        </div>
+      </div>
+      <form id="doubt-form" class="flex gap-2">
+        <input id="doubt-input" class="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm" placeholder="Ask any Maths, Science, or Coding doubt..." required />
+        <button class="rounded-lg bg-violet-500 px-4 py-2 text-sm font-semibold text-white">Solve</button>
+      </form>
+      <div id="doubt-reply" class="rounded-lg bg-slate-950 p-4 text-sm text-slate-200 min-h-[120px]"></div>
+    </div>
+    <script>
+      document.getElementById("doubt-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const prompt = document.getElementById("doubt-input").value;
+        const res = await fetch("http://localhost:8000/api/doubt-solver", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt }),
+        });
+        const data = await res.json();
+        document.getElementById("doubt-reply").textContent = data.reply || data.detail;
+      });
+    </script>
+  </body>
+</html>
+`,
+      };
+    },
+  },
+};
+
+/**
+ * Generate a complete white-labeled Business-in-a-Box container stack.
+ */
+export function generateBusinessPackFiles({ packId, projectName, brandName, contact }) {
+  const pack = BUSINESS_PACKS[packId];
+  if (!pack) {
+    throw new Error(
+      `Unknown business pack "${packId}". Valid packs: ${Object.keys(BUSINESS_PACKS).join(", ")}`
+    );
+  }
+
+  const brand = (brandName || pack.defaultBrand).trim();
+  const phone = (contact || pack.defaultContact).trim();
+  const baseFiles = generateStackFiles({
+    projectName: projectName || packId,
+    ...pack.stack,
+  });
+
+  return {
+    ...baseFiles,
+    ...pack.buildOverlay({ brand, contact: phone }),
+  };
+}

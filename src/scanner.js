@@ -1,6 +1,26 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { generateStackFiles } from "./generators.js";
+
+const execFileAsync = promisify(execFile);
+
+export function resolveGitHubCloneUrl(target) {
+  const trimmed = (target || "").trim();
+  if (/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(trimmed)) {
+    return trimmed.replace(/\/$/, "");
+  }
+  if (/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(trimmed)) {
+    return `https://github.com/${trimmed}.git`;
+  }
+  return null;
+}
+
+async function defaultCloneRepo(cloneUrl, destDir) {
+  await execFileAsync("git", ["clone", "--depth", "1", cloneUrl, destDir]);
+}
 
 async function readIfExists(filePath) {
   try {
@@ -125,10 +145,36 @@ function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose,
 }
 
 /**
- * Scan a local repository folder, detect its stack, suggest missing capabilities,
- * and generate missing container bundle files.
+ * Scan a local folder or public GitHub repository (URL or owner/repo),
+ * detect its stack, suggest missing capabilities, and generate container files.
  */
-export async function scanRepository(targetPath) {
+export async function scanRepository(targetPath, options = {}) {
+  const cloneUrl = resolveGitHubCloneUrl(targetPath);
+  if (cloneUrl) {
+    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
+    const cloneFn = options.cloneFn || defaultCloneRepo;
+    try {
+      await cloneFn(cloneUrl, tmpCloneDir);
+      const localResult = await scanLocalDirectory(tmpCloneDir);
+      const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
+      const detected = { ...localResult.detected, projectName: repoBaseName };
+      return {
+        ...localResult,
+        sourceType: "github",
+        repoUrl: cloneUrl,
+        path: cloneUrl,
+        detected,
+        generatedFiles: generateStackFiles(detected),
+      };
+    } finally {
+      await fs.rm(tmpCloneDir, { recursive: true, force: true });
+    }
+  }
+
+  return scanLocalDirectory(targetPath);
+}
+
+async function scanLocalDirectory(targetPath) {
   const resolved = path.resolve(targetPath);
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isDirectory()) {
@@ -197,6 +243,7 @@ export async function scanRepository(targetPath) {
   });
 
   return {
+    sourceType: "local",
     path: resolved,
     detected: effectiveStack,
     signals,

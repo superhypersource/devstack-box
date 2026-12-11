@@ -4,6 +4,7 @@ import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
@@ -14,18 +15,22 @@ devstack-box — Modular Docker & DevContainer Stack Generator
 Usage:
   devstack                                  Run interactive setup wizard
   devstack --ui [--port 4173]               Launch Browser Studio UI
-  devstack --scan <dir> [--write]           Scan repo & suggest/bundle containers
+  devstack --scan <dir|github-url> [--write] Scan local folder or GitHub repo
+  devstack --pack <name> [--brand "<Name>"] Generate white-label Business-in-a-Box
   devstack --idea "<description>"           Auto-pick stack from your app idea
   devstack --preset <name> [--name <app>]   Generate from a curated preset
   devstack --frontend <id> --backend <id>   Build a custom container stack
-  devstack --list                           Show all presets & stack options
+  devstack --list                           Show all presets, packs & stack options
   devstack --help                           Show this help message
 
 Options:
   --ui                  Start local Browser Studio web interface
   --port <num>          Port for Browser Studio UI (default: 4173)
-  --scan <dir>          Scan existing repository folder and detect stack
-  --write               Write missing Docker/DevContainer files during --scan
+  --scan <target>       Local folder path, owner/repo, or GitHub URL
+  --write               Write container files to repo (or --out folder for GitHub URL)
+  --pack <name>         Business pack (${Object.keys(BUSINESS_PACKS).join(", ")})
+  --brand "<Name>"      Business name for white-label packs
+  --phone "<Phone>"     Contact / WhatsApp number for white-label packs
   --idea "<text>"       Describe your project (English/Hinglish) to auto-select stack
   --name <project>      Project folder & name (default: my-devstack)
   --out <dir>           Parent output directory (default: current directory)
@@ -70,6 +75,10 @@ function formatCatalog() {
   const lines = ["\n=== Curated Presets ==="];
   for (const [key, preset] of Object.entries(PRESETS)) {
     lines.push(`  - ${key.padEnd(18)} ${preset.label}`);
+  }
+  lines.push("\n=== Business-in-a-Box Packs ===");
+  for (const [key, pack] of Object.entries(BUSINESS_PACKS)) {
+    lines.push(`  - ${key.padEnd(18)} ${pack.label}`);
   }
   for (const [category, options] of Object.entries(STACK_OPTIONS)) {
     lines.push(`\n=== ${category.toUpperCase()} ===`);
@@ -204,18 +213,40 @@ export async function runCli(argv) {
     result.possibilities.forEach((p) => console.log(`  * ${p}`));
 
     if (args.write) {
-      const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
-      for (const rel of targetFiles) {
-        if (result.generatedFiles[rel]) {
-          const full = path.join(result.path, rel);
-          await fs.mkdir(path.dirname(full), { recursive: true });
-          await fs.writeFile(full, result.generatedFiles[rel], "utf8");
-          console.log(`  Wrote: ${rel}`);
+      if (result.sourceType === "github") {
+        const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
+        const written = await writeGeneratedFiles(dest, result.generatedFiles, args.force);
+        console.log(`\nWrote ${written.length} container files to ${dest}`);
+      } else {
+        const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
+        for (const rel of targetFiles) {
+          if (result.generatedFiles[rel]) {
+            const full = path.join(result.path, rel);
+            await fs.mkdir(path.dirname(full), { recursive: true });
+            await fs.writeFile(full, result.generatedFiles[rel], "utf8");
+            console.log(`  Wrote: ${rel}`);
+          }
         }
       }
     } else {
-      console.log("\nRun with --write to write docker-compose.yml and .devcontainer into the repo.");
+      console.log("\nRun with --write to write docker-compose.yml and .devcontainer.");
     }
+    return;
+  }
+
+  if (args.pack) {
+    const projectName = args.name || args.pack;
+    const files = generateBusinessPackFiles({
+      packId: args.pack,
+      projectName,
+      brandName: args.brand,
+      contact: args.phone,
+    });
+    const outBase = path.resolve(args.out || process.cwd());
+    const targetDir = path.join(outBase, projectName);
+    const written = await writeGeneratedFiles(targetDir, files, args.force);
+    console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${written.length} files)`);
+    console.log(`  cd ${projectName} && docker compose up --build\n`);
     return;
   }
 
