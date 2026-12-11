@@ -7,6 +7,7 @@ import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
+import { runPreflightChecks } from "./preflight.js";
 import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -245,6 +246,60 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
   return realTargetDir;
 }
 
+function buildPreflightInputFromQuery(searchParams) {
+  const portsParam = searchParams.get("ports");
+  if (portsParam) {
+    const ports = portsParam
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => Number(item));
+    return { ports };
+  }
+
+  const frontend = searchParams.get("frontend");
+  const backend = searchParams.get("backend");
+  const database = searchParams.get("database");
+  const ai = searchParams.get("ai");
+  if (frontend || backend || database || ai) {
+    const ports = {};
+    if (searchParams.get("frontendPort")) ports.frontend = searchParams.get("frontendPort");
+    if (searchParams.get("backendPort")) ports.backend = searchParams.get("backendPort");
+    if (searchParams.get("databasePort") || searchParams.get("dbPort")) {
+      ports.database = searchParams.get("databasePort") || searchParams.get("dbPort");
+    }
+    if (searchParams.get("aiPort")) ports.ai = searchParams.get("aiPort");
+    return {
+      selection: {
+        frontend: frontend || "none",
+        backend: backend || "none",
+        database: database || "none",
+        ai: ai || "none",
+        ports,
+      },
+    };
+  }
+  return {};
+}
+
+function buildPreflightInputFromBody(body) {
+  if (Array.isArray(body.ports)) {
+    return { ports: body.ports };
+  }
+  if (body.frontend || body.backend || body.database || body.ai) {
+    return {
+      selection: {
+        frontend: body.frontend || "none",
+        backend: body.backend || "none",
+        database: body.database || "none",
+        ai: body.ai || "none",
+        ports: body.ports && typeof body.ports === "object" ? body.ports : undefined,
+      },
+    };
+  }
+  return {};
+}
+
 /**
  * Create the DevStack Browser Studio HTTP server.
  */
@@ -255,6 +310,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
+  const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -281,6 +337,22 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           ])
         );
         sendJson(res, 200, { options: STACK_OPTIONS, presets: PRESETS, packs });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/preflight") {
+        const input = buildPreflightInputFromQuery(url.searchParams);
+        const report = await preflightFn(input);
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/preflight") {
+        validatePostRequest(req, host, csrfToken);
+        const body = await readJsonBody(req, maxBodyBytes);
+        const input = buildPreflightInputFromBody(body);
+        const report = await preflightFn(input);
+        sendJson(res, 200, report);
         return;
       }
 
@@ -317,8 +389,9 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
               projectName,
               brandName: body.brandName,
               contact: body.contact,
+              ports: body.ports,
             })
-          : generateStackFiles({ ...body, projectName });
+          : generateStackFiles({ ...body, projectName, ports: body.ports });
         let writtenTo = null;
         if (body.writeToDisk) {
           writtenTo = await writeBundle(
