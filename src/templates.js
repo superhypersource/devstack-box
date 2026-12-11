@@ -48,8 +48,9 @@ EXPOSE 80
       <p class="mt-1 text-sm text-slate-400">Connected to FastAPI (:8000) + Ollama (:11434)</p>
       <div id="messages" class="mt-4 h-64 overflow-y-auto space-y-2 rounded-lg bg-slate-950 p-4 text-sm"></div>
       <form id="chat-form" class="mt-4 flex gap-2">
-        <input id="prompt" type="text" placeholder="Ask anything (offline local LLM)..." class="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500" required />
-        <button type="submit" class="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">Send</button>
+        <label for="prompt" class="sr-only">Chat prompt</label>
+        <input id="prompt" type="text" placeholder="Ask anything (offline local LLM)..." class="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white focus:border-sky-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400" required />
+        <button type="submit" class="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400">Send</button>
       </form>
     </div>
     <script>
