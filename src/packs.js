@@ -472,14 +472,16 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     },
     ports
   );
+  const overlay = pack.buildOverlay({ brand, contact: phone, ports: resolvedPorts });
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
     ports,
+    postgresInitSql: Boolean(overlay["db/init.sql"]),
   });
 
   return {
     ...baseFiles,
-    ...pack.buildOverlay({ brand, contact: phone, ports: resolvedPorts }),
+    ...overlay,
   };
 }

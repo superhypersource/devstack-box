@@ -37,9 +37,15 @@ export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts 
   };
 }
 
+const NODE_APP_TEMPLATE_IDS = new Set(["tailwind", "nextjs", "express"]);
+
 const DB_COMPOSE_BUILDERS = {
-  postgres: (hostPort = 5432) => {
+  postgres: (hostPort = 5432, { initSql = false } = {}) => {
     const password = generateSecret();
+    const volumeLines = ["      - postgres_data:/var/lib/postgresql/data"];
+    if (initSql) {
+      volumeLines.push("      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro");
+    }
     return {
       lines: [
         "  postgres:",
@@ -52,7 +58,7 @@ const DB_COMPOSE_BUILDERS = {
         "    ports:",
         `      - "127.0.0.1:\${POSTGRES_PORT:-${hostPort}}:5432"`,
         "    volumes:",
-        "      - postgres_data:/var/lib/postgresql/data",
+        ...volumeLines,
         "    healthcheck:",
         '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
         "      interval: 10s",
@@ -86,6 +92,11 @@ const DB_COMPOSE_BUILDERS = {
         `      - "127.0.0.1:\${MONGODB_PORT:-${hostPort}}:27017"`,
         "    volumes:",
         "      - mongo_data:/data/db",
+        "    healthcheck:",
+        '      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\')"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -106,11 +117,18 @@ const DB_COMPOSE_BUILDERS = {
         "  redis:",
         "    image: redis:7-alpine",
         "    restart: unless-stopped",
+        "    environment:",
+        "      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}",
         '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
         "    ports:",
         `      - "127.0.0.1:\${REDIS_PORT:-${hostPort}}:6379"`,
         "    volumes:",
         "      - redis_data:/data",
+        "    healthcheck:",
+        '      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -134,6 +152,27 @@ const AI_COMPOSE_BUILDERS = {
       `      - "127.0.0.1:\${OLLAMA_PORT:-${hostPort}}:11434"`,
       "    volumes:",
       "      - ollama_data:/root/.ollama",
+      "    healthcheck:",
+      '      test: ["CMD", "ollama", "list"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 10",
+      "      start_period: 10s",
+      "    networks:",
+      "      - devstack-net",
+      "",
+      "  ollama-init:",
+      "    image: ollama/ollama:0.5.7",
+      '    restart: "no"',
+      "    environment:",
+      "      OLLAMA_HOST: http://ollama:11434",
+      "      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}",
+      '    entrypoint: ["/bin/sh", "-c"]',
+      "    command:",
+      '      - \'ollama pull "$$OLLAMA_MODEL"\'',
+      "    depends_on:",
+      "      ollama:",
+      "        condition: service_healthy",
       "    networks:",
       "      - devstack-net",
     ],
@@ -154,6 +193,11 @@ const AI_COMPOSE_BUILDERS = {
       `      - "127.0.0.1:\${CHROMADB_PORT:-${hostPort}}:8000"`,
       "    volumes:",
       "      - chroma_data:/chroma/chroma",
+      "    healthcheck:",
+      '      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8000/api/v2/heartbeat\', timeout=3)"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
       "    networks:",
       "      - devstack-net",
     ],
@@ -172,6 +216,11 @@ const AI_COMPOSE_BUILDERS = {
       "      - .env",
       "    volumes:",
       "      - ./ai-service:/app",
+      "    healthcheck:",
+      '      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8100/health\', timeout=3)"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
       "    networks:",
       "      - devstack-net",
     ],
@@ -184,6 +233,32 @@ const AI_COMPOSE_BUILDERS = {
     ],
   }),
 };
+
+function buildServiceHealthcheck(name, meta) {
+  const probePath = name === "backend" ? "/health" : "/";
+  const url = `http://127.0.0.1:${meta.containerPort}${probePath}`;
+  if (meta.id === "fastapi") {
+    return [
+      "    healthcheck:",
+      `      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('${url}', timeout=3)"]`,
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
+    ];
+  }
+
+  const lines = [
+    "    healthcheck:",
+    `      test: ["CMD-SHELL", "wget -q -O /dev/null ${url} || exit 1"]`,
+    "      interval: 10s",
+    "      timeout: 5s",
+    "      retries: 5",
+  ];
+  if (meta.id === "nextjs") {
+    lines.push("      start_period: 15s");
+  }
+  return lines;
+}
 
 function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], hostPort = meta.port) {
   const portMapping = meta.portEnvVar
@@ -202,6 +277,9 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (meta.id === "bootstrap") {
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
+  } else if (NODE_APP_TEMPLATE_IDS.has(meta.id)) {
+    // Preserve image-installed node_modules under the host bind mount
+    lines.push("      - /app/node_modules");
   }
 
   if (envVars.length > 0) {
@@ -211,10 +289,14 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
     }
   }
 
+  lines.push(...buildServiceHealthcheck(name, meta));
+
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+      const depService = typeof dep === "string" ? dep : dep.service;
+      const depCondition = typeof dep === "string" ? "service_healthy" : dep.condition || "service_healthy";
+      lines.push(`      ${depService}:`, `        condition: ${depCondition}`);
     }
   }
 
@@ -222,13 +304,16 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai, ports }) {
+function buildDockerCompose({ frontend, backend, database, ai, ports, postgresInitSql = false }) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id](ports.database);
+    const dbSpec =
+      database.id === "postgres"
+        ? DB_COMPOSE_BUILDERS.postgres(ports.database, { initSql: Boolean(postgresInitSql) })
+        : DB_COMPOSE_BUILDERS[database.id](ports.database);
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
@@ -242,8 +327,20 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   }
 
   const backendDeps = [];
-  if (database.id !== "none") backendDeps.push(database.id);
-  if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
+  if (database.id !== "none") {
+    backendDeps.push({ service: database.id, condition: "service_healthy" });
+  }
+  if (ai.id === "ollama") {
+    backendDeps.push(
+      { service: "ollama", condition: "service_healthy" },
+      { service: "ollama-init", condition: "service_completed_successfully" }
+    );
+  } else if (ai.id !== "none") {
+    backendDeps.push({
+      service: ai.id === "langchain-api" ? "ai-service" : ai.id,
+      condition: "service_healthy",
+    });
+  }
 
   const backendEnv = [];
   if (ai.id === "ollama") {
@@ -262,7 +359,7 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
     envLines.unshift(`BACKEND_PORT=${ports.backend}`, `PORT=${backend.containerPort}`);
   }
 
-  const frontendDeps = backend.id !== "none" ? ["backend"] : [];
+  const frontendDeps = backend.id !== "none" ? [{ service: "backend", condition: "service_healthy" }] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
       buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join("\n")
@@ -318,6 +415,7 @@ function buildDevContainer({ projectName, frontend, backend, database, ai, ports
     dockerComposeFile: "../docker-compose.yml",
     service: primaryService,
     workspaceFolder: "/app",
+    initializeCommand: "sh -c 'if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi'",
     forwardPorts,
     customizations: {
       vscode: {
@@ -396,6 +494,7 @@ export function generateStackFiles(rawConfig) {
     database,
     ai,
     ports,
+    postgresInitSql: Boolean(rawConfig.postgresInitSql),
   });
 
   const files = {
