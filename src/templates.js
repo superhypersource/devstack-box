@@ -184,6 +184,95 @@ export default function RootLayout({ children }) {
   }),
 };
 
+export const OLLAMA_HTTP_TIMEOUT_SECONDS = 60.0;
+
+function serializePythonString(value) {
+  return JSON.stringify(String(value))
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function formatPythonTimeout(seconds) {
+  return Number.isInteger(seconds) ? `${seconds}.0` : String(seconds);
+}
+
+/**
+ * Shared builder for FastAPI backends that proxy prompts to a local Ollama container.
+ */
+export function buildFastApiOllamaMainPy({
+  appTitle,
+  healthPayloadExpr,
+  routePath,
+  handlerName,
+  requestModelName,
+  promptExpr = "body.prompt",
+  promptSetupLines = [],
+  errorPrefix = "Ollama error",
+  extraGlobals = [],
+  extraModels = [],
+  extraRoutes = [],
+  timeoutSeconds = OLLAMA_HTTP_TIMEOUT_SECONDS,
+}) {
+  const globalLines = [
+    ...extraGlobals,
+    'OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")',
+    'OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")',
+  ];
+
+  const modelBlocks = [
+    ...extraModels,
+    `class ${requestModelName}(BaseModel):
+    prompt: str`,
+  ];
+
+  const promptSetupBlock =
+    promptSetupLines.length > 0
+      ? promptSetupLines.map((line) => `    ${line}`).join("\n") + "\n"
+      : "";
+
+  const routeBlocks = [
+    `@app.get("/health")
+def health():
+    return ${healthPayloadExpr}`,
+    ...extraRoutes,
+    `@app.post(${serializePythonString(routePath)})
+async def ${handlerName}(body: ${requestModelName}):
+${promptSetupBlock}    try:
+        async with httpx.AsyncClient(timeout=${formatPythonTimeout(timeoutSeconds)}) as client:
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": ${promptExpr}, "stream": False},
+            )
+            resp.raise_for_status()
+            return {"reply": resp.json().get("response", "")}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"${errorPrefix}: {exc}") from exc`,
+  ];
+
+  return `import os
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+app = FastAPI(title=${serializePythonString(appTitle)})
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+${globalLines.join("\n")}
+
+
+${modelBlocks.join("\n\n\n")}
+
+
+${routeBlocks.join("\n\n\n")}
+`;
+}
+
 export const BACKEND_TEMPLATES = {
   express: (projectName) => ({
     "backend/Dockerfile": `FROM node:22-alpine
@@ -236,46 +325,15 @@ uvicorn[standard]>=0.32.0
 `;
 
     const mainPy = hasOllama
-      ? `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title="${projectName} Universal AI API")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class ChatRequest(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "${projectName}-fastapi", "ollama": OLLAMA_BASE_URL}
-
-
-@app.post("/api/chat")
-async def chat(body: ChatRequest):
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
-`
+      ? buildFastApiOllamaMainPy({
+          appTitle: `${projectName} Universal AI API`,
+          healthPayloadExpr: `{"status": "ok", "service": ${serializePythonString(`${projectName}-fastapi`)}, "ollama": OLLAMA_BASE_URL}`,
+          routePath: "/api/chat",
+          handlerName: "chat",
+          requestModelName: "ChatRequest",
+          promptExpr: "body.prompt",
+          errorPrefix: "Ollama error",
+        })
       : `from fastapi import FastAPI
 
 app = FastAPI(title="${projectName} API")

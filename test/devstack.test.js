@@ -7,8 +7,9 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
-import { PRESETS } from "../src/catalog.js";
+import { PRESETS, STACK_OPTIONS, findOption } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
+import { OLLAMA_HTTP_TIMEOUT_SECONDS } from "../src/templates.js";
 import { parseArgs } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
@@ -1036,5 +1037,145 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     assert.equal(responses[10].result.isError, false);
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
+  }
+});
+
+test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS without hardcoded images", async () => {
+  const generatorsSource = await fs.readFile(path.resolve("src/generators.js"), "utf8");
+  for (const hardcodedImage of [
+    "postgres:16-alpine",
+    "mongo:7",
+    "redis:7-alpine",
+    "ollama/ollama:",
+    "chromadb/chroma:",
+  ]) {
+    assert.equal(
+      generatorsSource.includes(hardcodedImage),
+      false,
+      `src/generators.js must not hardcode ${hardcodedImage}`
+    );
+  }
+
+  for (const db of STACK_OPTIONS.database.filter((opt) => opt.image)) {
+    const files = generateStackFiles({
+      projectName: `db-${db.id}`,
+      frontend: "none",
+      backend: "none",
+      database: db.id,
+      ai: "none",
+    });
+    const compose = files["docker-compose.yml"];
+    assert.ok(compose.includes(`image: ${db.image}`), `Expected image ${db.image} for ${db.id}`);
+    assert.ok(
+      compose.includes(`"127.0.0.1:${db.port}:${db.containerPort}"`),
+      `Expected port mapping for ${db.id}`
+    );
+  }
+
+  for (const ai of STACK_OPTIONS.ai.filter((opt) => opt.image)) {
+    const files = generateStackFiles({
+      projectName: `ai-${ai.id}`,
+      frontend: "none",
+      backend: "none",
+      database: "none",
+      ai: ai.id,
+    });
+    const compose = files["docker-compose.yml"];
+    assert.ok(compose.includes(`image: ${ai.image}`), `Expected image ${ai.image} for ${ai.id}`);
+    assert.ok(
+      compose.includes(`"127.0.0.1:${ai.port}:${ai.containerPort}"`),
+      `Expected port mapping for ${ai.id}`
+    );
+  }
+
+  // Verify live propagation when catalog image metadata changes
+  const pgOption = findOption("database", "postgres");
+  const ollamaOption = findOption("ai", "ollama");
+  const originalPgImage = pgOption.image;
+  const originalOllamaImage = ollamaOption.image;
+  try {
+    pgOption.image = "postgres:17-alpine";
+    ollamaOption.image = "ollama/ollama:0.6.0";
+    const files = generateStackFiles({
+      projectName: "catalog-propagation",
+      frontend: "none",
+      backend: "none",
+      database: "postgres",
+      ai: "ollama",
+    });
+    assert.ok(files["docker-compose.yml"].includes("image: postgres:17-alpine"));
+    assert.ok(files["docker-compose.yml"].includes("image: ollama/ollama:0.6.0"));
+  } finally {
+    pgOption.image = originalPgImage;
+    ollamaOption.image = originalOllamaImage;
+  }
+});
+
+test("universal-ai, clinic-box, and coaching-box share canonical FastAPI Ollama proxy settings and valid Python syntax", async () => {
+  const universalAi = generateStackFiles({
+    projectName: "local-ai-box",
+    ...PRESETS["universal-ai"],
+  });
+  const clinicBox = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "careplus-clinic",
+  });
+  const coachingBox = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "apex-coaching",
+  });
+
+  const expectedTimeout = Number.isInteger(OLLAMA_HTTP_TIMEOUT_SECONDS)
+    ? `${OLLAMA_HTTP_TIMEOUT_SECONDS}.0`
+    : String(OLLAMA_HTTP_TIMEOUT_SECONDS);
+  const expectedTimeoutSnippet = `httpx.AsyncClient(timeout=${expectedTimeout})`;
+
+  const samples = [
+    ["universal-ai", universalAi["backend/main.py"]],
+    ["clinic-box", clinicBox["backend/main.py"]],
+    ["coaching-box", coachingBox["backend/main.py"]],
+  ];
+
+  for (const [label, mainPy] of samples) {
+    assert.ok(mainPy.includes("CORSMiddleware"), `${label} should configure CORSMiddleware`);
+    assert.ok(
+      mainPy.includes('OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")'),
+      `${label} should define OLLAMA_BASE_URL default`
+    );
+    assert.ok(
+      mainPy.includes('OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")'),
+      `${label} should define OLLAMA_MODEL default`
+    );
+    assert.ok(mainPy.includes('f"{OLLAMA_BASE_URL}/api/generate"'), `${label} should proxy /api/generate`);
+    assert.ok(
+      mainPy.includes(expectedTimeoutSnippet),
+      `${label} should use canonical timeout ${expectedTimeoutSnippet}`
+    );
+    assert.equal(mainPy.includes("timeout=45.0"), false, `${label} must not use drifted 45.0s timeout`);
+  }
+
+  // Distinct domain endpoints remain intact
+  assert.ok(universalAi["backend/main.py"].includes('@app.post("/api/chat")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.get("/api/appointments")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.post("/api/appointments")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.post("/api/receptionist")'));
+  assert.ok(coachingBox["backend/main.py"].includes('@app.post("/api/doubt-solver")'));
+
+  // All generated FastAPI files parse cleanly with Python AST
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-fastapi-ast-"));
+  try {
+    const paths = [];
+    for (const [label, mainPy] of samples) {
+      const filePath = path.join(tmpDir, `${label}.py`);
+      await fs.writeFile(filePath, mainPy, "utf8");
+      paths.push(filePath);
+    }
+    await execFileAsync("python3", [
+      "-c",
+      'import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding="utf-8").read(), filename=p)\n',
+      ...paths,
+    ]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

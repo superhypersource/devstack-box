@@ -1,4 +1,5 @@
 import { generateStackFiles } from "./generators.js";
+import { buildFastApiOllamaMainPy } from "./templates.js";
 
 function escapeHtml(value) {
   return String(value)
@@ -39,67 +40,36 @@ export const BUSINESS_PACKS = {
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 `,
-        "backend/main.py": `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-APPOINTMENTS = []
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class AppointmentIn(BaseModel):
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}`,
+          routePath: "/api/receptionist",
+          handlerName: "ai_receptionist",
+          requestModelName: "QuestionIn",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nPatient: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+          extraGlobals: ["APPOINTMENTS = []"],
+          extraModels: [
+            `class AppointmentIn(BaseModel):
     patient_name: str
     phone: str
     visit_date: str
-    notes: str = ""
-
-
-class QuestionIn(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}
-
-
-@app.get("/api/appointments")
+    notes: str = ""`,
+          ],
+          extraRoutes: [
+            `@app.get("/api/appointments")
 def list_appointments():
-    return {"items": APPOINTMENTS}
-
-
-@app.post("/api/appointments")
+    return {"items": APPOINTMENTS}`,
+            `@app.post("/api/appointments")
 def create_appointment(item: AppointmentIn):
     record = {"id": len(APPOINTMENTS) + 1, **item.model_dump()}
     APPOINTMENTS.append(record)
-    return record
-
-
-@app.post("/api/receptionist")
-async def ai_receptionist(body: QuestionIn):
-    system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+    return record`,
+          ],
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
@@ -357,47 +327,18 @@ app.listen(port, "0.0.0.0", () => {
   content TEXT NOT NULL
 );
 `,
-        "backend/main.py": `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} Portal API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class DoubtRequest(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}
-
-
-@app.post("/api/doubt-solver")
-async def solve_doubt(body: DoubtRequest):
-    system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} Portal API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}`,
+          routePath: "/api/doubt-solver",
+          handlerName: "solve_doubt",
+          requestModelName: "DoubtRequest",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nStudent Question: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>

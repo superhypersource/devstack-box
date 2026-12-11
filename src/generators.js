@@ -6,148 +6,143 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
-const DB_COMPOSE_BUILDERS = {
-  postgres: () => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  postgres:",
-        "    image: postgres:16-alpine",
-        "    restart: unless-stopped",
-        "    environment:",
-        "      POSTGRES_USER: ${POSTGRES_USER:-appuser}",
-        "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
-        "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
-        "    ports:",
-        '      - "127.0.0.1:5432:5432"',
-        "    volumes:",
-        "      - postgres_data:/var/lib/postgresql/data",
-        "    healthcheck:",
-        '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
-        "      interval: 10s",
-        "      timeout: 5s",
-        "      retries: 5",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  postgres_data:",
-      envLines: [
+const DB_COMPOSE_SPECS = {
+  postgres: {
+    environment: [
+      "POSTGRES_USER: ${POSTGRES_USER:-appuser}",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
+      "POSTGRES_DB: ${POSTGRES_DB:-appdb}",
+    ],
+    volumes: ["postgres_data:/var/lib/postgresql/data"],
+    healthcheck: [
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
+    ],
+    volume: "  postgres_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         "POSTGRES_USER=appuser",
         `POSTGRES_PASSWORD=${password}`,
         "POSTGRES_DB=appdb",
-        `DATABASE_URL=postgresql://appuser:${password}@postgres:5432/appdb`,
-      ],
-    };
+        `DATABASE_URL=postgresql://appuser:${password}@postgres:${meta.containerPort}/appdb`,
+      ];
+    },
   },
 
-  mongodb: () => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  mongodb:",
-        "    image: mongo:7",
-        "    restart: unless-stopped",
-        "    environment:",
-        "      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
-        "      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
-        "    ports:",
-        '      - "127.0.0.1:27017:27017"',
-        "    volumes:",
-        "      - mongo_data:/data/db",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  mongo_data:",
-      envLines: [
+  mongodb: {
+    environment: [
+      "MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
+      "MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
+    ],
+    volumes: ["mongo_data:/data/db"],
+    volume: "  mongo_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         "MONGO_INITDB_ROOT_USERNAME=appuser",
         `MONGO_INITDB_ROOT_PASSWORD=${password}`,
-        `MONGO_URI=mongodb://appuser:${password}@mongodb:27017/appdb?authSource=admin`,
-      ],
-    };
+        `MONGO_URI=mongodb://appuser:${password}@mongodb:${meta.containerPort}/appdb?authSource=admin`,
+      ];
+    },
   },
 
-  redis: () => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  redis:",
-        "    image: redis:7-alpine",
-        "    restart: unless-stopped",
-        '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
-        "    ports:",
-        '      - "127.0.0.1:6379:6379"',
-        "    volumes:",
-        "      - redis_data:/data",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  redis_data:",
-      envLines: [
+  redis: {
+    command: '["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+    volumes: ["redis_data:/data"],
+    volume: "  redis_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         `REDIS_PASSWORD=${password}`,
-        `REDIS_URL=redis://:${password}@redis:6379`,
-      ],
-    };
+        `REDIS_URL=redis://:${password}@redis:${meta.containerPort}`,
+      ];
+    },
   },
 };
 
-const AI_COMPOSE_BUILDERS = {
-  ollama: () => ({
-    lines: [
-      "  ollama:",
-      "    image: ollama/ollama:0.5.7",
-      "    restart: unless-stopped",
-      "    ports:",
-      '      - "127.0.0.1:11434:11434"',
-      "    volumes:",
-      "      - ollama_data:/root/.ollama",
-      "    networks:",
-      "      - devstack-net",
-    ],
+const AI_COMPOSE_SPECS = {
+  ollama: {
+    volumes: ["ollama_data:/root/.ollama"],
     volume: "  ollama_data:",
-    envLines: [
-      "OLLAMA_BASE_URL=http://ollama:11434",
+    buildEnvLines: (meta) => [
+      `OLLAMA_BASE_URL=http://ollama:${meta.containerPort}`,
       "OLLAMA_MODEL=llama3.2:1b",
     ],
-  }),
+  },
 
-  chromadb: () => ({
-    lines: [
-      "  chromadb:",
-      "    image: chromadb/chroma:0.6.3",
-      "    restart: unless-stopped",
-      "    ports:",
-      '      - "127.0.0.1:8001:8000"',
-      "    volumes:",
-      "      - chroma_data:/chroma/chroma",
-      "    networks:",
-      "      - devstack-net",
-    ],
+  chromadb: {
+    volumes: ["chroma_data:/chroma/chroma"],
     volume: "  chroma_data:",
-    envLines: ["CHROMA_URL=http://chromadb:8000"],
-  }),
+    buildEnvLines: (meta) => [`CHROMA_URL=http://chromadb:${meta.containerPort}`],
+  },
 
-  "langchain-api": () => ({
-    lines: [
-      "  ai-service:",
-      "    build: ./ai-service",
-      "    restart: unless-stopped",
-      "    ports:",
-      '      - "127.0.0.1:8100:8100"',
-      "    env_file:",
-      "      - .env",
-      "    volumes:",
-      "      - ./ai-service:/app",
-      "    networks:",
-      "      - devstack-net",
-    ],
+  "langchain-api": {
+    serviceName: "ai-service",
+    build: "./ai-service",
+    envFile: [".env"],
+    volumes: ["./ai-service:/app"],
     volume: null,
-    envLines: [
+    buildEnvLines: () => [
       "AI_PROVIDER=gemini",
       "GEMINI_API_KEY=your-gemini-api-key",
       "OPENAI_API_KEY=your-openai-api-key",
     ],
-  }),
+  },
 };
+
+function buildCatalogComposeService(meta, spec) {
+  const serviceName = spec.serviceName || meta.id;
+  const lines = [
+    `  ${serviceName}:`,
+    spec.build ? `    build: ${spec.build}` : `    image: ${meta.image}`,
+    "    restart: unless-stopped",
+  ];
+
+  if (spec.command) {
+    lines.push(`    command: ${spec.command}`);
+  }
+
+  if (spec.environment && spec.environment.length > 0) {
+    lines.push("    environment:");
+    for (const entry of spec.environment) {
+      lines.push(`      ${entry}`);
+    }
+  }
+
+  lines.push("    ports:", `      - "127.0.0.1:${meta.port}:${meta.containerPort}"`);
+
+  if (spec.envFile && spec.envFile.length > 0) {
+    lines.push("    env_file:");
+    for (const entry of spec.envFile) {
+      lines.push(`      - ${entry}`);
+    }
+  }
+
+  if (spec.volumes && spec.volumes.length > 0) {
+    lines.push("    volumes:");
+    for (const entry of spec.volumes) {
+      lines.push(`      - ${entry}`);
+    }
+  }
+
+  if (spec.healthcheck && spec.healthcheck.length > 0) {
+    lines.push("    healthcheck:");
+    for (const entry of spec.healthcheck) {
+      lines.push(`      ${entry}`);
+    }
+  }
+
+  lines.push("    networks:", "      - devstack-net");
+
+  return {
+    lines,
+    volume: spec.volume ?? null,
+    envLines: spec.buildEnvLines ? spec.buildEnvLines(meta) : [],
+  };
+}
 
 function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   const lines = [
@@ -189,14 +184,14 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id]();
+    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id]);
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
   }
 
   if (ai.id !== "none") {
-    const aiSpec = AI_COMPOSE_BUILDERS[ai.id]();
+    const aiSpec = buildCatalogComposeService(ai, AI_COMPOSE_SPECS[ai.id]);
     serviceBlocks.push(aiSpec.lines.join("\n"));
     if (aiSpec.volume) volumes.push(aiSpec.volume);
     envLines.push(...aiSpec.envLines);
@@ -209,11 +204,11 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   const backendEnv = [];
   if (ai.id === "ollama") {
     backendEnv.push(
-      "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
+      `OLLAMA_BASE_URL: \${OLLAMA_BASE_URL:-http://ollama:${ai.containerPort}}`,
       "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}"
     );
   } else if (ai.id === "chromadb") {
-    backendEnv.push("CHROMA_URL: ${CHROMA_URL:-http://chromadb:8000}");
+    backendEnv.push(`CHROMA_URL: \${CHROMA_URL:-http://chromadb:${ai.containerPort}}`);
   }
 
   if (backend.id !== "none") {
