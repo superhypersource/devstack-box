@@ -6,6 +6,7 @@ import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
+import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
 import { formatDryRunPlan, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
@@ -15,6 +16,7 @@ devstack-box — Modular Docker & DevContainer Stack Generator
 
 Usage:
   devstack                                  Run interactive setup wizard
+  devstack --doctor [dir]                   Run Docker, Compose, and port preflight checks
   devstack --mcp                            Start JSON-RPC 2.0 MCP stdio server
   devstack --ui [--port 4173]               Launch Browser Studio UI
   devstack --scan <dir|github-url> [--write] Scan local folder or GitHub repo
@@ -26,6 +28,7 @@ Usage:
   devstack --help                           Show this help message
 
 Options:
+  --doctor [dir]        Verify Docker daemon, Compose CLI, ports, and optional project Compose file
   --mcp                 Run as an MCP stdio server for AI agents
   --ui                  Start local Browser Studio web interface
   --port <num>          Port for Browser Studio UI (default: 4173)
@@ -42,6 +45,10 @@ Options:
   --backend <id>        ${STACK_OPTIONS.backend.map((o) => o.id).join(" | ")}
   --db <id>             ${STACK_OPTIONS.database.map((o) => o.id).join(" | ")}
   --ai <id>             ${STACK_OPTIONS.ai.map((o) => o.id).join(" | ")}
+  --frontend-port <num> Override host port for frontend service
+  --backend-port <num>  Override host port for backend service
+  --db-port <num>       Override host port for database service
+  --ai-port <num>       Override host port for AI service
   --dry-run             Preview planned file actions (create, overwrite, unchanged) without writing
   --force               Overwrite existing target files without blocking
 `;
@@ -55,6 +62,7 @@ export function parseArgs(argv) {
     ui: false,
     write: false,
     mcp: false,
+    doctor: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -72,6 +80,14 @@ export function parseArgs(argv) {
       args.mcp = true;
     } else if (token === "--write") {
       args.write = true;
+    } else if (token === "--doctor") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        args.doctor = next;
+        i += 1;
+      } else {
+        args.doctor = true;
+      }
     } else if (token.startsWith("--")) {
       const key = token.slice(2);
       const value = argv[i + 1];
@@ -85,6 +101,16 @@ export function parseArgs(argv) {
     }
   }
   return args;
+}
+
+function extractPortOverrides(args) {
+  const ports = {};
+  if (args["frontend-port"] !== undefined) ports.frontend = args["frontend-port"];
+  if (args["backend-port"] !== undefined) ports.backend = args["backend-port"];
+  if (args["db-port"] !== undefined) ports.database = args["db-port"];
+  if (args["database-port"] !== undefined) ports.database = args["database-port"];
+  if (args["ai-port"] !== undefined) ports.ai = args["ai-port"];
+  return Object.keys(ports).length > 0 ? ports : undefined;
 }
 
 function formatCatalog() {
@@ -197,6 +223,38 @@ export async function runCli(argv) {
     return;
   }
 
+  if (args.doctor) {
+    const ports = extractPortOverrides(args);
+    let selection = null;
+    if (args.preset) {
+      const preset = PRESETS[args.preset];
+      if (!preset) {
+        throw new Error(
+          `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`
+        );
+      }
+      selection = { ...preset, ports };
+    } else if (args.frontend || args.backend || args.db || args.ai) {
+      selection = {
+        frontend: args.frontend || "none",
+        backend: args.backend || "none",
+        database: args.db || "none",
+        ai: args.ai || "none",
+        ports,
+      };
+    }
+
+    const report = await runPreflightChecks({
+      projectDir: typeof args.doctor === "string" ? args.doctor : null,
+      selection,
+    });
+    console.log(formatPreflightReport(report));
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (args.mcp) {
     await startMcpStdioServer();
     return;
@@ -271,6 +329,8 @@ export async function runCli(argv) {
     return;
   }
 
+  const portOverrides = extractPortOverrides(args);
+
   if (args.pack) {
     const projectName = args.name || args.pack;
     const files = generateBusinessPackFiles({
@@ -278,6 +338,7 @@ export async function runCli(argv) {
       projectName,
       brandName: args.brand,
       contact: args.phone,
+      ports: portOverrides,
     });
     const outBase = path.resolve(args.out || process.cwd());
     const targetDir = path.join(outBase, projectName);
@@ -290,7 +351,10 @@ export async function runCli(argv) {
       return;
     }
     console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${outcome.written.length} files)`);
-    console.log(`  cd ${projectName} && docker compose up --build\n`);
+    console.log("\nNext steps:");
+    console.log(`  cd ${projectName}`);
+    console.log("  cp .env.example .env");
+    console.log("  docker compose up --build\n");
     return;
   }
 
@@ -340,7 +404,7 @@ export async function runCli(argv) {
 
   const outBase = path.resolve(args.out || process.cwd());
   const targetDir = path.join(outBase, selection.projectName);
-  const files = generateStackFiles(selection);
+  const files = generateStackFiles({ ...selection, ports: portOverrides });
   const outcome = await writeGeneratedFiles(targetDir, files, {
     force: args.force,
     dryRun: args.dryRun,
