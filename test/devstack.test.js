@@ -599,9 +599,38 @@ test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () =
   assert.equal(scanned.detected.ai, "chromadb");
 });
 
-test("devstack-box MCP server handles initialize, tools/list, and tools/call", async () => {
+test("devstack-box MCP server handles initialize, ping, notifications, errors, tools/list, and tools/call", async () => {
   const initRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize" });
+  assert.equal(initRes.result.protocolVersion, "2025-03-26");
   assert.equal(initRes.result.serverInfo.name, "devstack-box");
+
+  const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" });
+  assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
+
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    null
+  );
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }),
+    null
+  );
+
+  const nonObjectRes = await handleMcpMessage(null);
+  assert.equal(nonObjectRes.error.code, -32600);
+  const arrayRes = await handleMcpMessage([]);
+  assert.equal(arrayRes.error.code, -32600);
+  const badVersionRes = await handleMcpMessage({ jsonrpc: "1.0", id: 9, method: "ping" });
+  assert.equal(badVersionRes.id, 9);
+  assert.equal(badVersionRes.error.code, -32600);
+
+  const unknownMethodRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 10,
+    method: "unknown/method",
+  });
+  assert.equal(unknownMethodRes.id, 10);
+  assert.equal(unknownMethodRes.error.code, -32601);
 
   const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.ok(listRes.result.tools.some((t) => t.name === "devstack_plan_idea"));
@@ -896,7 +925,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
         id: 1,
         method: "initialize",
         params: {
-          protocolVersion: "2024-11-05",
+          protocolVersion: "2025-03-26",
           capabilities: {},
           clientInfo: { name: "conformance-client", version: "1.0.0" },
         },
@@ -975,6 +1004,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
 
     // 1. initialize
     assert.equal(responses[0].id, 1);
+    assert.equal(responses[0].result.protocolVersion, "2025-03-26");
     assert.equal(responses[0].result.serverInfo.name, "devstack-box");
 
     // 2. ping
