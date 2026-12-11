@@ -1,4 +1,5 @@
-import { generateStackFiles } from "./generators.js";
+import { findOption } from "./catalog.js";
+import { generateStackFiles, resolveStackPorts } from "./generators.js";
 
 function escapeHtml(value) {
   return String(value)
@@ -26,9 +27,10 @@ export const BUSINESS_PACKS = {
       database: "postgres",
       ai: "ollama",
     },
-    buildOverlay: ({ brand, contact }) => {
+    buildOverlay: ({ brand, contact, ports }) => {
       const safeBrand = escapeHtml(brand);
       const safeContact = escapeHtml(contact);
+      const backendPort = ports?.backend ?? 8000;
       return {
         "db/init.sql": `CREATE TABLE IF NOT EXISTS appointments (
   id SERIAL PRIMARY KEY,
@@ -190,7 +192,7 @@ async def ai_receptionist(body: QuestionIn):
     <script>
       document.getElementById("appt-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const res = await fetch("http://localhost:8000/api/appointments", {
+        const res = await fetch("http://localhost:${backendPort}/api/appointments", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -204,7 +206,7 @@ async def ai_receptionist(body: QuestionIn):
       });
       document.getElementById("ai-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const res = await fetch("http://localhost:8000/api/receptionist", {
+        const res = await fetch("http://localhost:${backendPort}/api/receptionist", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt: document.getElementById("ai-q").value }),
@@ -230,9 +232,15 @@ async def ai_receptionist(body: QuestionIn):
       database: "postgres",
       ai: "none",
     },
-    buildOverlay: ({ brand, contact }) => {
+    buildOverlay: ({ brand, contact, ports }) => {
       const safeBrand = escapeHtml(brand);
       const safeContact = escapeHtml(contact);
+      const backendPort = ports?.backend ?? 5000;
+      const frontendPort = ports?.frontend ?? 3000;
+      const defaultCorsOrigins =
+        frontendPort === 5173
+          ? "http://localhost:5173"
+          : `http://localhost:${frontendPort},http://localhost:5173`;
       return {
         "db/init.sql": `CREATE TABLE IF NOT EXISTS products (
   id SERIAL PRIMARY KEY,
@@ -256,7 +264,7 @@ const { Pool } = pg;
 const app = express();
 const port = Number(process.env.PORT || 5000);
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000,http://localhost:5173")
+const allowedOrigins = (process.env.CORS_ORIGIN || "${defaultCorsOrigins}")
   .split(",")
   .map((origin) => origin.trim())
   .filter((origin) => origin && origin !== "*");
@@ -415,7 +423,7 @@ app.listen(port, "0.0.0.0", () => {
         return card;
       }
       async function loadProducts() {
-        const res = await fetch("http://localhost:5000/api/products");
+        const res = await fetch("http://localhost:${backendPort}/api/products");
         const data = await res.json();
         const container = document.getElementById("items");
         container.replaceChildren(...(data.items || []).map(createProductCard));
@@ -440,9 +448,10 @@ app.listen(port, "0.0.0.0", () => {
       database: "postgres",
       ai: "ollama",
     },
-    buildOverlay: ({ brand, contact }) => {
+    buildOverlay: ({ brand, contact, ports }) => {
       const safeBrand = escapeHtml(brand);
       const safeContact = escapeHtml(contact);
+      const backendPort = ports?.backend ?? 8000;
       return {
         "db/init.sql": `CREATE TABLE IF NOT EXISTS study_notes (
   id SERIAL PRIMARY KEY,
@@ -583,7 +592,7 @@ async def solve_doubt(body: DoubtRequest):
       document.getElementById("doubt-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const prompt = document.getElementById("doubt-input").value;
-        const res = await fetch("http://localhost:8000/api/doubt-solver", {
+        const res = await fetch("http://localhost:${backendPort}/api/doubt-solver", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt }),
@@ -603,7 +612,7 @@ async def solve_doubt(body: DoubtRequest):
 /**
  * Generate a complete white-labeled Business-in-a-Box container stack.
  */
-export function generateBusinessPackFiles({ packId, projectName, brandName, contact }) {
+export function generateBusinessPackFiles({ packId, projectName, brandName, contact, ports }) {
   const pack = BUSINESS_PACKS[packId];
   if (!pack) {
     throw new Error(
@@ -613,10 +622,20 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
 
   const brand = (brandName || pack.defaultBrand).trim();
   const phone = (contact || pack.defaultContact).trim();
-  const overlay = pack.buildOverlay({ brand, contact: phone });
+  const resolvedPorts = resolveStackPorts(
+    {
+      frontend: findOption("frontend", pack.stack.frontend || "none"),
+      backend: findOption("backend", pack.stack.backend || "none"),
+      database: findOption("database", pack.stack.database || "none"),
+      ai: findOption("ai", pack.stack.ai || "none"),
+    },
+    ports
+  );
+  const overlay = pack.buildOverlay({ brand, contact: phone, ports: resolvedPorts });
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
+    ports,
     hasInitSql: Boolean(overlay["db/init.sql"]),
   });
 
