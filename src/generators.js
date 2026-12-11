@@ -54,6 +54,11 @@ const DB_COMPOSE_BUILDERS = {
         '      - "127.0.0.1:27017:27017"',
         "    volumes:",
         "      - mongo_data:/data/db",
+        "    healthcheck:",
+        '      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\').ok"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -73,11 +78,18 @@ const DB_COMPOSE_BUILDERS = {
         "  redis:",
         "    image: redis:7-alpine",
         "    restart: unless-stopped",
-        '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+        '    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+        "    environment:",
+        "      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}",
         "    ports:",
         '      - "127.0.0.1:6379:6379"',
         "    volumes:",
         "      - redis_data:/data",
+        "    healthcheck:",
+        '      test: ["CMD-SHELL", \'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep PONG\']',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -175,7 +187,9 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+      const service = typeof dep === "string" ? dep : dep.service;
+      const condition = typeof dep === "string" ? "service_started" : dep.condition;
+      lines.push(`      ${service}:`, `        condition: ${condition}`);
     }
   }
 
@@ -203,8 +217,15 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   }
 
   const backendDeps = [];
-  if (database.id !== "none") backendDeps.push(database.id);
-  if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
+  if (database.id !== "none") {
+    backendDeps.push({ service: database.id, condition: "service_healthy" });
+  }
+  if (ai.id !== "none") {
+    backendDeps.push({
+      service: ai.id === "langchain-api" ? "ai-service" : ai.id,
+      condition: "service_started",
+    });
+  }
 
   const backendEnv = [];
   if (ai.id === "ollama") {
@@ -223,7 +244,8 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
     envLines.unshift(`PORT=${backend.containerPort}`);
   }
 
-  const frontendDeps = backend.id !== "none" ? ["backend"] : [];
+  const frontendDeps =
+    backend.id !== "none" ? [{ service: "backend", condition: "service_started" }] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
       buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n")
