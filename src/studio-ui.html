@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
     <title>DevStack Studio — Container & AI Stack Builder</title>
     <script src="https://cdn.tailwindcss.com"></script>
   </head>
@@ -84,7 +85,7 @@
         <!-- Repo Scanner Panel -->
         <div id="panel-scan" class="hidden space-y-3">
           <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
-          <input id="scan-path" type="text" placeholder="e.g. C:\Users\amits\my-project or superhypersource/repostitch"
+          <input id="scan-path" type="text" placeholder="e.g. ./my-project or superhypersource/repostitch"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
           <button id="scan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
             Scan Repo &amp; Build Bundle
@@ -148,14 +149,25 @@
         document.getElementById("file-content").textContent = currentFiles[name] || "";
       }
 
+      const csrfToken =
+        document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+
       async function postJson(url, body) {
         const res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-DevStack-CSRF": csrfToken,
+          },
           body: JSON.stringify(body),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Request failed");
+        if (!res.ok) {
+          const err = new Error(data.error || "Request failed");
+          err.status = res.status;
+          err.data = data;
+          throw err;
+        }
         return data;
       }
 
@@ -227,7 +239,7 @@
         await triggerGenerate(false);
       });
 
-      async function triggerGenerate(writeToDisk) {
+      async function triggerGenerate(writeToDisk, overwrite = false) {
         try {
           const activePack = document.getElementById("pack-select").value;
           const data = await postJson("/api/generate", {
@@ -239,10 +251,22 @@
             database: document.getElementById("sel-database").value,
             ai: document.getElementById("sel-ai").value,
             writeToDisk,
+            overwrite,
           });
           renderFiles(data.files);
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
         } catch (err) {
+          if (writeToDisk && !overwrite && err.status === 409 && err.data?.code === "DIR_NOT_EMPTY") {
+            const confirmed = window.confirm(
+              `${err.message}\n\nDo you want to overwrite the existing files?`
+            );
+            if (confirmed) {
+              await triggerGenerate(true, true);
+              return;
+            }
+            setStatus("Write cancelled — existing directory was not modified.", true);
+            return;
+          }
           setStatus(err.message, true);
         }
       }

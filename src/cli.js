@@ -198,7 +198,7 @@ export async function runCli(argv) {
   }
 
   if (args.mcp) {
-    startMcpStdioServer();
+    await startMcpStdioServer();
     return;
   }
 

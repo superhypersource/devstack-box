@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 import { PRESETS } from "../src/catalog.js";
@@ -243,24 +244,38 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
   try {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get("access-control-allow-origin"), null);
+    assert.equal(htmlRes.headers.get("cache-control"), "no-store");
     const html = await htmlRes.text();
     assert.match(html, /DevStack Studio/);
+    const tokenMatch = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/);
+    assert.ok(tokenMatch, "Expected 64-char hex CSRF token in served HTML");
+    const csrfToken = tokenMatch[1];
 
     const catalogRes = await fetch(`${baseUrl}/api/catalog`);
+    assert.equal(catalogRes.status, 200);
+    assert.equal(catalogRes.headers.get("access-control-allow-origin"), null);
     const catalog = await catalogRes.json();
     assert.ok(catalog.presets["universal-ai"]);
 
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
     const planRes = await fetch(`${baseUrl}/api/plan`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ idea: "Offline Hindi doctor advisor AI" }),
     });
+    assert.equal(planRes.status, 200);
     const plan = await planRes.json();
     assert.equal(plan.ai, "ollama");
 
     const genRes = await fetch(`${baseUrl}/api/generate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({
         projectName: "studio-app",
         frontend: "bootstrap",
@@ -270,6 +285,7 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
         writeToDisk: true,
       }),
     });
+    assert.equal(genRes.status, 200);
     const generated = await genRes.json();
     assert.ok(generated.writtenTo.endsWith("studio-app"));
     const composeOnDisk = await fs.readFile(
@@ -280,6 +296,247 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio enforces Host, Origin, Content-Type, CSRF token, and body size limits", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-sec-"));
+  const server = createStudioServer(tmpOut, { maxBodyBytes: 1024 });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    const html = await htmlRes.text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+
+    // 1. Cross-origin text/plain POST to /api/generate (preflight-free browser attack)
+    const crossTextGen = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({
+        projectName: "pwned",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.ok([403, 415].includes(crossTextGen.status));
+    await assert.rejects(fs.access(path.join(tmpOut, "pwned")));
+
+    // 2. Cross-origin text/plain POST to /api/scan
+    const crossTextScan = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ path: tmpOut }),
+    });
+    assert.ok([403, 415].includes(crossTextScan.status));
+
+    // 3. Cross-origin application/json POST with foreign Origin
+    const crossJsonGen = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://evil.example",
+        "X-DevStack-CSRF": csrfToken,
+      },
+      body: JSON.stringify({
+        projectName: "pwned-json",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(crossJsonGen.status, 403);
+    await assert.rejects(fs.access(path.join(tmpOut, "pwned-json")));
+
+    // 4. Same-origin POST with text/plain Content-Type returns 415
+    const wrongContentType = await fetch(`${baseUrl}/api/plan`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        Origin: baseUrl,
+        "X-DevStack-CSRF": csrfToken,
+      },
+      body: JSON.stringify({ idea: "Offline AI" }),
+    });
+    assert.equal(wrongContentType.status, 415);
+
+    // 5. Missing or invalid CSRF token returns 403
+    const badCsrf = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrl,
+        "X-DevStack-CSRF": "0".repeat(64),
+      },
+      body: JSON.stringify({
+        projectName: "bad-csrf",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(badCsrf.status, 403);
+    await assert.rejects(fs.access(path.join(tmpOut, "bad-csrf")));
+
+    // 6. DNS rebinding / invalid Host header returns 403
+    const badHostStatus = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/",
+          method: "GET",
+          headers: { Host: `evil.example:${port}` },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode));
+        }
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(badHostStatus, 403);
+
+    // 7. Oversized POST body returns 413
+    const oversized = await fetch(`${baseUrl}/api/plan`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrl,
+        "X-DevStack-CSRF": csrfToken,
+      },
+      body: JSON.stringify({ idea: "a".repeat(2048) }),
+    });
+    assert.equal(oversized.status, 413);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio sandboxes disk writes under defaultOutDir and protects non-empty folders", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-sandbox-"));
+  const defaultOutDir = path.join(tmpRoot, "studio-out");
+  const outsideDir = path.join(tmpRoot, "outside");
+  await fs.mkdir(defaultOutDir, { recursive: true });
+  await fs.mkdir(outsideDir, { recursive: true });
+  await fs.symlink(outsideDir, path.join(defaultOutDir, "escape-link"));
+
+  const server = createStudioServer(defaultOutDir);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // 1. projectName containing .. returns 400 and does not write
+    const traversalName = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "../escaped",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(traversalName.status, 400);
+    await assert.rejects(fs.access(path.join(tmpRoot, "escaped")));
+
+    // 2. Absolute external outDir returns 400 and does not write
+    const externalOutDir = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "escape-abs",
+        outDir: outsideDir,
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(externalOutDir.status, 400);
+    await assert.rejects(fs.access(path.join(outsideDir, "escape-abs")));
+
+    // 3. Relative traversal outDir returns 400
+    const relativeOutDir = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "escape-rel",
+        outDir: "../outside",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(relativeOutDir.status, 400);
+    await assert.rejects(fs.access(path.join(outsideDir, "escape-rel")));
+
+    // 4. Symlink outDir pointing outside defaultOutDir returns 400
+    const symlinkOutDir = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "escape-sym",
+        outDir: "escape-link",
+        frontend: "bootstrap",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(symlinkOutDir.status, 400);
+    await assert.rejects(fs.access(path.join(outsideDir, "escape-sym")));
+
+    // 5. Existing non-empty directory fails safely (409) without overwriting until confirmed
+    const existingDir = path.join(defaultOutDir, "existing-app");
+    await fs.mkdir(existingDir, { recursive: true });
+    const sentinelFile = path.join(existingDir, "docker-compose.yml");
+    await fs.writeFile(sentinelFile, "# DO NOT OVERWRITE\n", "utf8");
+
+    const blockedOverwrite = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "existing-app",
+        frontend: "bootstrap",
+        backend: "express",
+        writeToDisk: true,
+      }),
+    });
+    assert.equal(blockedOverwrite.status, 409);
+    const blockedBody = await blockedOverwrite.json();
+    assert.equal(blockedBody.code, "DIR_NOT_EMPTY");
+    assert.equal(await fs.readFile(sentinelFile, "utf8"), "# DO NOT OVERWRITE\n");
+
+    // 6. Explicit overwrite: true succeeds
+    const confirmedOverwrite = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "existing-app",
+        frontend: "bootstrap",
+        backend: "express",
+        writeToDisk: true,
+        overwrite: true,
+      }),
+    });
+    assert.equal(confirmedOverwrite.status, 200);
+    const overwrittenCompose = await fs.readFile(sentinelFile, "utf8");
+    assert.match(overwrittenCompose, /devstack-net/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
 
@@ -550,4 +807,177 @@ test("regression: generateStackFiles runs only once per GitHub scan on HTTP and 
   assert.equal(fallbackGenCalls, 1, "generateStackFiles must execute exactly once on clone fallback scan");
   assert.equal(fallbackScan.detected.projectName, "fallback-gen");
   assert.equal(fallbackScan.detected.backend, "gin");
+});
+
+test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -32602 unknown tool, malformed frames, and ordered execution", async () => {
+  const scanDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-mcp-scan-"));
+  try {
+    await fs.writeFile(
+      path.join(scanDir, "package.json"),
+      JSON.stringify({ name: "sample-api", dependencies: { express: "^4.19.0", pg: "^8.11.0" } }),
+      "utf8"
+    );
+
+    const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+
+    const lines = [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "conformance-client", version: "1.0.0" },
+        },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+      "{broken-json",
+      "null",
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "unknown-tool",
+        method: "tools/call",
+        params: { name: "devstack_does_not_exist", arguments: {} },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "bad-enum-stack",
+        method: "tools/call",
+        params: {
+          name: "devstack_generate_stack",
+          arguments: { projectName: "demo", frontend: "invalid-framework" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "bad-enum-pack",
+        method: "tools/call",
+        params: {
+          name: "devstack_generate_pack",
+          arguments: { packId: "unknown-pack" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "extra-prop",
+        method: "tools/call",
+        params: {
+          name: "devstack_plan_idea",
+          arguments: { idea: "clinic app", unknownField: true },
+        },
+      }),
+      // Two concurrent async/sync lines sent back-to-back must execute and reply in order
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: scanDir } },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "devstack_plan_idea", arguments: { idea: "Simple blog" } },
+      }),
+    ];
+
+    for (const line of lines) {
+      child.stdin.write(`${line}\n`);
+    }
+    child.stdin.end();
+
+    const exitCode = await new Promise((resolveExit, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolveExit(code));
+    });
+
+    assert.equal(exitCode, 0, `stderr: ${stderr}`);
+    const responses = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+
+    assert.equal(responses.length, 11);
+
+    // 1. initialize
+    assert.equal(responses[0].id, 1);
+    assert.equal(responses[0].result.serverInfo.name, "devstack-box");
+
+    // 2. ping
+    assert.equal(responses[1].id, 2);
+    assert.deepEqual(responses[1].result, {});
+
+    // 3. tools/list strict schemas
+    assert.equal(responses[2].id, 3);
+    const tools = responses[2].result.tools;
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
+    }
+    const genStackTool = tools.find((t) => t.name === "devstack_generate_stack");
+    assert.ok(Array.isArray(genStackTool.inputSchema.properties.frontend.enum));
+    assert.ok(Array.isArray(genStackTool.inputSchema.properties.backend.enum));
+    assert.ok(Array.isArray(genStackTool.inputSchema.properties.database.enum));
+    assert.ok(Array.isArray(genStackTool.inputSchema.properties.ai.enum));
+    const genPackTool = tools.find((t) => t.name === "devstack_generate_pack");
+    assert.deepEqual(genPackTool.inputSchema.properties.packId.enum, [
+      "clinic-box",
+      "dukaan-box",
+      "coaching-box",
+    ]);
+
+    // 4. malformed JSON -> -32700
+    assert.equal(responses[3].id, null);
+    assert.equal(responses[3].error.code, -32700);
+
+    // 5. null JSON -> -32600
+    assert.equal(responses[4].id, null);
+    assert.equal(responses[4].error.code, -32600);
+
+    // 6. unknown tool -> -32602 with preserved id
+    assert.equal(responses[5].id, "unknown-tool");
+    assert.equal(responses[5].error.code, -32602);
+
+    // 7. invalid enum in devstack_generate_stack -> -32602
+    assert.equal(responses[6].id, "bad-enum-stack");
+    assert.equal(responses[6].error.code, -32602);
+
+    // 8. invalid enum in devstack_generate_pack -> -32602
+    assert.equal(responses[7].id, "bad-enum-pack");
+    assert.equal(responses[7].error.code, -32602);
+
+    // 9. additionalProperties violation -> -32602
+    assert.equal(responses[8].id, "extra-prop");
+    assert.equal(responses[8].error.code, -32602);
+
+    // 10. devstack_scan_repo returns generatedFiles and executes BEFORE request 11
+    assert.equal(responses[9].id, 10);
+    assert.equal(responses[9].result.isError, false);
+    const scanPayload = JSON.parse(responses[9].result.content[0].text);
+    assert.ok(scanPayload.generatedFiles && typeof scanPayload.generatedFiles === "object");
+    assert.ok(scanPayload.generatedFiles["docker-compose.yml"]);
+    assert.equal(scanPayload.fileCount, Object.keys(scanPayload.generatedFiles).length);
+
+    // 11. second concurrent line replies strictly after request 10
+    assert.equal(responses[10].id, 11);
+    assert.equal(responses[10].result.isError, false);
+  } finally {
+    await fs.rm(scanDir, { recursive: true, force: true });
+  }
 });
