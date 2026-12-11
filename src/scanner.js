@@ -155,7 +155,7 @@ export async function scanRepository(targetPath, options = {}) {
     const cloneFn = options.cloneFn || defaultCloneRepo;
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
-      const localResult = await scanLocalDirectory(tmpCloneDir);
+      const localResult = await scanLocalDirectory(tmpCloneDir, options);
       const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
       const detected = { ...localResult.detected, projectName: repoBaseName };
       return {
@@ -164,17 +164,22 @@ export async function scanRepository(targetPath, options = {}) {
         repoUrl: cloneUrl,
         path: cloneUrl,
         detected,
-        generatedFiles: generateStackFiles(detected),
+        generatedFiles: generateStackFiles({
+          ...detected,
+          existingEnv: options.existingEnv,
+          existingSecrets: options.existingSecrets,
+          rotateSecrets: Boolean(options.rotateSecrets),
+        }),
       };
     } finally {
       await fs.rm(tmpCloneDir, { recursive: true, force: true });
     }
   }
 
-  return scanLocalDirectory(targetPath);
+  return scanLocalDirectory(targetPath, options);
 }
 
-async function scanLocalDirectory(targetPath) {
+async function scanLocalDirectory(targetPath, options = {}) {
   const resolved = path.resolve(targetPath);
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isDirectory()) {
@@ -235,7 +240,14 @@ async function scanLocalDirectory(targetPath) {
     ai,
   };
 
-  const generatedFiles = generateStackFiles(effectiveStack);
+  const existingEnv =
+    options.existingEnv ?? (await readIfExists(path.join(resolved, ".env.example")));
+  const generatedFiles = generateStackFiles({
+    ...effectiveStack,
+    existingEnv,
+    existingSecrets: options.existingSecrets,
+    rotateSecrets: Boolean(options.rotateSecrets),
+  });
   const possibilities = buildPossibilities({
     ...effectiveStack,
     hasDockerCompose,

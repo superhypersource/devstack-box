@@ -453,7 +453,16 @@ async def solve_doubt(body: DoubtRequest):
 /**
  * Generate a complete white-labeled Business-in-a-Box container stack.
  */
-export function generateBusinessPackFiles({ packId, projectName, brandName, contact, ports }) {
+export function generateBusinessPackFiles({
+  packId,
+  projectName,
+  brandName,
+  contact,
+  ports,
+  existingSecrets,
+  existingEnv,
+  rotateSecrets,
+}) {
   const pack = BUSINESS_PACKS[packId];
   if (!pack) {
     throw new Error(
@@ -476,6 +485,9 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     projectName: projectName || packId,
     ...pack.stack,
     ports,
+    existingSecrets,
+    existingEnv,
+    rotateSecrets,
   });
 
   return {

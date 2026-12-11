@@ -50,11 +50,13 @@ Options:
   --db-port <num>       Override host port for database service
   --ai-port <num>       Override host port for AI service
   --force               Overwrite files in an existing non-empty directory
+  --rotate-secrets      Generate fresh random credentials in .env.example instead of reusing existing ones
 `;
 
 export function parseArgs(argv) {
   const args = {
     force: false,
+    rotateSecrets: false,
     list: false,
     help: false,
     ui: false,
@@ -70,6 +72,8 @@ export function parseArgs(argv) {
       args.list = true;
     } else if (token === "--force" || token === "-f") {
       args.force = true;
+    } else if (token === "--rotate-secrets") {
+      args.rotateSecrets = true;
     } else if (token === "--ui") {
       args.ui = true;
     } else if (token === "--mcp") {
@@ -195,9 +199,21 @@ async function runInteractiveWizard(baseArgs) {
   }
 }
 
-async function writeGeneratedFiles(targetDir, files, force) {
+async function readExistingEnv(targetDir) {
   try {
-    const existing = await fs.readdir(targetDir);
+    return await fs.readFile(path.join(targetDir, ".env.example"), "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+async function writeGeneratedFiles(targetDir, files, force) {
+  const resolvedTarget = path.resolve(targetDir);
+  let targetExists = false;
+  try {
+    const existing = await fs.readdir(resolvedTarget);
+    targetExists = true;
     if (existing.length > 0 && !force) {
       throw new Error(
         `Target directory "${targetDir}" is not empty. Pass --force to overwrite.`
@@ -207,14 +223,33 @@ async function writeGeneratedFiles(targetDir, files, force) {
     if (err.code !== "ENOENT") throw err;
   }
 
+  const parentDir = path.dirname(resolvedTarget);
+  await fs.mkdir(parentDir, { recursive: true });
+  const stagingDir = await fs.mkdtemp(path.join(parentDir, ".devstack-stage-"));
   const written = [];
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.join(targetDir, relPath);
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, content, "utf8");
-    written.push(relPath);
+
+  try {
+    for (const [relPath, content] of Object.entries(files)) {
+      const stagedPath = path.join(stagingDir, relPath);
+      await fs.mkdir(path.dirname(stagedPath), { recursive: true });
+      await fs.writeFile(stagedPath, content, "utf8");
+      written.push(relPath);
+    }
+
+    if (!targetExists) {
+      await fs.rename(stagingDir, resolvedTarget);
+    } else {
+      for (const relPath of written) {
+        const stagedPath = path.join(stagingDir, relPath);
+        const destPath = path.join(resolvedTarget, relPath);
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.rename(stagedPath, destPath);
+      }
+    }
+    return written;
+  } finally {
+    await fs.rm(stagingDir, { recursive: true, force: true });
   }
-  return written;
 }
 
 export async function runCli(argv) {
@@ -277,7 +312,7 @@ export async function runCli(argv) {
   }
 
   if (args.scan) {
-    const result = await scanRepository(args.scan);
+    const result = await scanRepository(args.scan, { rotateSecrets: args.rotateSecrets });
     console.log(`\nScanned: ${result.path}`);
     console.log("Detected Stack:", JSON.stringify(result.detected));
     if (result.signals.length > 0) {
@@ -290,17 +325,21 @@ export async function runCli(argv) {
     if (args.write) {
       if (result.sourceType === "github") {
         const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
-        const written = await writeGeneratedFiles(dest, result.generatedFiles, args.force);
+        const existingEnv = await readExistingEnv(dest);
+        const filesToWrite =
+          existingEnv && !args.rotateSecrets
+            ? generateStackFiles({
+                ...result.detected,
+                existingEnv,
+                rotateSecrets: false,
+              })
+            : result.generatedFiles;
+        const written = await writeGeneratedFiles(dest, filesToWrite, args.force);
         console.log(`\nWrote ${written.length} container files to ${dest}`);
       } else {
-        const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
-        for (const rel of targetFiles) {
-          if (result.generatedFiles[rel]) {
-            const full = path.join(result.path, rel);
-            await fs.mkdir(path.dirname(full), { recursive: true });
-            await fs.writeFile(full, result.generatedFiles[rel], "utf8");
-            console.log(`  Wrote: ${rel}`);
-          }
+        const written = await writeGeneratedFiles(result.path, result.generatedFiles, args.force);
+        for (const rel of written) {
+          console.log(`  Wrote: ${rel}`);
         }
       }
     } else {
@@ -313,15 +352,18 @@ export async function runCli(argv) {
 
   if (args.pack) {
     const projectName = args.name || args.pack;
+    const outBase = path.resolve(args.out || process.cwd());
+    const targetDir = path.join(outBase, projectName);
+    const existingEnv = await readExistingEnv(targetDir);
     const files = generateBusinessPackFiles({
       packId: args.pack,
       projectName,
       brandName: args.brand,
       contact: args.phone,
       ports: portOverrides,
+      existingEnv,
+      rotateSecrets: args.rotateSecrets,
     });
-    const outBase = path.resolve(args.out || process.cwd());
-    const targetDir = path.join(outBase, projectName);
     const written = await writeGeneratedFiles(targetDir, files, args.force);
     console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${written.length} files)`);
     console.log("\nNext steps:");
@@ -377,7 +419,13 @@ export async function runCli(argv) {
 
   const outBase = path.resolve(args.out || process.cwd());
   const targetDir = path.join(outBase, selection.projectName);
-  const files = generateStackFiles({ ...selection, ports: portOverrides });
+  const existingEnv = await readExistingEnv(targetDir);
+  const files = generateStackFiles({
+    ...selection,
+    ports: portOverrides,
+    existingEnv,
+    rotateSecrets: args.rotateSecrets,
+  });
   const written = await writeGeneratedFiles(targetDir, files, args.force);
 
   console.log(`\nCreated "${selection.projectName}" at ${targetDir}`);
