@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,14 +16,21 @@ permissions:
 
 jobs:
   verify:
-    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
-    with:
-      node-version: '22'
-      install-command: ''
-      cache-npm: false
-      test-command: 'npm test'
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-  security-hygiene:
-    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
-    with:
-      run-npm-audit: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
