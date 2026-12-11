@@ -46,7 +46,15 @@ Options:
 `;
 
 export function parseArgs(argv) {
-  const args = { force: false, list: false, help: false, ui: false, write: false, mcp: false };
+  const args = {
+    force: false,
+    list: false,
+    help: false,
+    ui: false,
+    write: false,
+    mcp: false,
+    allowRemoteClone: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--help" || token === "-h") {
@@ -61,6 +69,8 @@ export function parseArgs(argv) {
       args.mcp = true;
     } else if (token === "--write") {
       args.write = true;
+    } else if (token === "--allow-remote-clone") {
+      args.allowRemoteClone = true;
     } else if (token.startsWith("--")) {
       const key = token.slice(2);
       const value = argv[i + 1];
@@ -198,7 +208,10 @@ export async function runCli(argv) {
   }
 
   if (args.mcp) {
-    await startMcpStdioServer();
+    await startMcpStdioServer({
+      allowedRoot: args.out || process.cwd(),
+      allowRemoteClone: args.allowRemoteClone,
+    });
     return;
   }
 
@@ -207,12 +220,19 @@ export async function runCli(argv) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new Error(`Invalid port "${args.port}"`);
     }
-    await startStudioServer({ port, outDir: args.out || process.cwd() });
+    await startStudioServer({
+      port,
+      outDir: args.out || process.cwd(),
+      allowRemoteClone: args.allowRemoteClone,
+    });
     return;
   }
 
   if (args.scan) {
-    const result = await scanRepository(args.scan);
+    const result = await scanRepository(args.scan, {
+      allowedRoot: null,
+      allowRemoteClone: true,
+    });
     console.log(`\nScanned: ${result.path}`);
     console.log("Detected Stack:", JSON.stringify(result.detected));
     if (result.signals.length > 0) {

@@ -876,6 +876,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     );
 
     const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
+      cwd: scanDir,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -1037,4 +1038,236 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
   }
+});
+
+test("POST /api/scan enforces defaultOutDir containment, blocks symlinks escaping root, and gates remote cloning", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-scan-contain-"));
+  const allowedDir = path.join(tmpRoot, "workspace");
+  const insideApp = path.join(allowedDir, "inside-app");
+  const siblingDir = path.join(tmpRoot, "workspace-outside");
+  const outsideNonExistent = path.join(tmpRoot, "does-not-exist-outside");
+  await fs.mkdir(insideApp, { recursive: true });
+  await fs.mkdir(siblingDir, { recursive: true });
+
+  await fs.writeFile(
+    path.join(insideApp, "package.json"),
+    JSON.stringify({ name: "inside-app", dependencies: { next: "15.0.0", redis: "4.7.0" } }),
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(siblingDir, "package.json"),
+    JSON.stringify({ name: "secret-outside", dependencies: { express: "4.21.0", pg: "8.12.0" } }),
+    "utf8"
+  );
+
+  // Symlink inside allowedDir pointing outside
+  await fs.symlink(siblingDir, path.join(allowedDir, "escape-link"));
+  // Dangling symlink inside allowedDir pointing to non-existent outside path
+  await fs.symlink(outsideNonExistent, path.join(allowedDir, "dangling-link"));
+
+  const server = createStudioServer(allowedDir);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // 1. Scanning a directory inside defaultOutDir (relative path) succeeds
+    const relInsideRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "inside-app" }),
+    });
+    assert.equal(relInsideRes.status, 200);
+    const relInsideBody = await relInsideRes.json();
+    assert.equal(relInsideBody.sourceType, "local");
+    assert.equal(relInsideBody.detected.frontend, "nextjs");
+    assert.equal(relInsideBody.detected.database, "redis");
+
+    // 2. Scanning a directory inside defaultOutDir (absolute path) succeeds
+    const absInsideRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: insideApp }),
+    });
+    assert.equal(absInsideRes.status, 200);
+
+    // 3. Scanning a sibling directory with matching prefix is rejected with 403
+    const siblingRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: siblingDir }),
+    });
+    assert.equal(siblingRes.status, 403);
+    const siblingBody = await siblingRes.json();
+    assert.equal(siblingBody.signals, undefined);
+    assert.equal(siblingBody.error.includes(siblingDir), false);
+
+    // 4. Relative traversal escaping defaultOutDir is rejected with 403
+    const relEscapeRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "../workspace-outside" }),
+    });
+    assert.equal(relEscapeRes.status, 403);
+
+    // 5. Non-existent path outside defaultOutDir returns generic 403 containment error (no ENOENT leak)
+    const outsideMissingRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: outsideNonExistent }),
+    });
+    assert.equal(outsideMissingRes.status, 403);
+    const outsideMissingBody = await outsideMissingRes.json();
+    assert.equal(outsideMissingBody.error, siblingBody.error);
+    assert.equal(outsideMissingBody.error.includes(outsideNonExistent), false);
+
+    // 6. Symlink inside defaultOutDir pointing outside is rejected with 403 without leaking target
+    const symlinkRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "escape-link" }),
+    });
+    assert.equal(symlinkRes.status, 403);
+    const symlinkBody = await symlinkRes.json();
+    assert.equal(symlinkBody.error.includes(siblingDir), false);
+
+    // 7. Dangling symlink inside defaultOutDir is rejected with 403
+    const danglingRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "dangling-link" }),
+    });
+    assert.equal(danglingRes.status, 403);
+
+    // 8. Remote GitHub repository cloning is disabled by default on Studio server
+    const remoteRes = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "superhypersource/devstack-box" }),
+    });
+    assert.equal(remoteRes.status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("MCP devstack_scan_repo enforces workspace root containment and blocks escaping symlinks and remote clones", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-mcp-contain-"));
+  const workspaceDir = path.join(tmpRoot, "workspace");
+  const insideApp = path.join(workspaceDir, "app");
+  const siblingDir = path.join(tmpRoot, "sibling");
+  await fs.mkdir(insideApp, { recursive: true });
+  await fs.mkdir(siblingDir, { recursive: true });
+
+  await fs.writeFile(
+    path.join(insideApp, "package.json"),
+    JSON.stringify({ name: "mcp-inside", dependencies: { express: "4.21.0" } }),
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(siblingDir, "package.json"),
+    JSON.stringify({ name: "mcp-outside", dependencies: { pg: "8.12.0" } }),
+    "utf8"
+  );
+  await fs.symlink(siblingDir, path.join(workspaceDir, "escape-link"));
+
+  try {
+    // 1. Scanning inside allowedRoot succeeds
+    const okRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: "app" } },
+      },
+      { allowedRoot: workspaceDir }
+    );
+    assert.equal(okRes.result.isError, false);
+    const okPayload = JSON.parse(okRes.result.content[0].text);
+    assert.equal(okPayload.detected.backend, "express");
+
+    // 2. Scanning sibling directory outside allowedRoot fails
+    const outsideRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: siblingDir } },
+      },
+      { allowedRoot: workspaceDir }
+    );
+    assert.equal(outsideRes.result.isError, true);
+    const outsidePayload = JSON.parse(outsideRes.result.content[0].text);
+    assert.match(outsidePayload.error, /allowed workspace directory/i);
+    assert.equal(outsidePayload.error.includes(siblingDir), false);
+
+    // 3. Scanning symlink escaping allowedRoot fails
+    const symlinkRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: "escape-link" } },
+      },
+      { allowedRoot: workspaceDir }
+    );
+    assert.equal(symlinkRes.result.isError, true);
+    const symlinkPayload = JSON.parse(symlinkRes.result.content[0].text);
+    assert.match(symlinkPayload.error, /allowed workspace directory/i);
+    assert.equal(symlinkPayload.error.includes(siblingDir), false);
+
+    // 4. Remote GitHub clone is blocked by default in MCP
+    const remoteRes = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "devstack_scan_repo",
+          arguments: { target: "https://github.com/superhypersource/devstack-box" },
+        },
+      },
+      { allowedRoot: workspaceDir }
+    );
+    assert.equal(remoteRes.result.isError, true);
+    const remotePayload = JSON.parse(remoteRes.result.content[0].text);
+    assert.match(remotePayload.error, /Remote GitHub repository cloning is disabled/i);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("scanRepository gates remote cloning when allowRemoteClone is false and allows opt-in", async () => {
+  let cloneCalled = false;
+  await assert.rejects(
+    scanRepository("superhypersource/demo-fastapi", {
+      allowRemoteClone: false,
+      cloneFn: async () => {
+        cloneCalled = true;
+      },
+    }),
+    (err) => err.statusCode === 403 && /Remote GitHub repository cloning is disabled/.test(err.message)
+  );
+  assert.equal(cloneCalled, false);
+
+  const optedIn = await scanRepository("superhypersource/demo-fastapi", {
+    allowedRoot: process.cwd(),
+    allowRemoteClone: true,
+    cloneFn: async (_url, destDir) => {
+      cloneCalled = true;
+      await fs.writeFile(path.join(destDir, "requirements.txt"), "fastapi\n", "utf8");
+    },
+  });
+  assert.equal(cloneCalled, true);
+  assert.equal(optedIn.sourceType, "github");
+  assert.equal(optedIn.detected.backend, "fastapi");
 });

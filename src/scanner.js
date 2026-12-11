@@ -7,6 +7,44 @@ import { generateStackFiles } from "./generators.js";
 
 const execFileAsync = promisify(execFile);
 
+function createScanError(statusCode, message, code) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  return err;
+}
+
+function isPathInside(parentDir, candidatePath, { allowEqual = true } = {}) {
+  const rel = path.relative(parentDir, candidatePath);
+  if (rel === "") return allowEqual;
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+async function resolveRealPathWithFallback(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const trailingSegments = [];
+  let current = resolved;
+
+  while (true) {
+    try {
+      const realCurrent = await fs.realpath(current);
+      return trailingSegments.length > 0
+        ? path.join(realCurrent, ...trailingSegments.reverse())
+        : realCurrent;
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      trailingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
   if (/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(trimmed)) {
@@ -22,8 +60,14 @@ async function defaultCloneRepo(cloneUrl, destDir) {
   await execFileAsync("git", ["clone", "--depth", "1", cloneUrl, destDir]);
 }
 
-async function readIfExists(filePath) {
+async function readIfExists(filePath, allowedRoot = null) {
   try {
+    if (allowedRoot) {
+      const realFile = await fs.realpath(filePath);
+      if (!isPathInside(allowedRoot, realFile, { allowEqual: false })) {
+        return null;
+      }
+    }
     return await fs.readFile(filePath, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return null;
@@ -149,13 +193,29 @@ function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose,
  * detect its stack, suggest missing capabilities, and generate container files.
  */
 export async function scanRepository(targetPath, options = {}) {
+  if (typeof targetPath !== "string" || !targetPath.trim() || targetPath.includes("\0")) {
+    throw createScanError(400, "Invalid scan target: path must be a non-empty string", "SCAN_INVALID_TARGET");
+  }
+
+  const allowedRoot = options.allowedRoot ?? null;
+  const allowRemoteClone =
+    options.allowRemoteClone !== undefined ? Boolean(options.allowRemoteClone) : allowedRoot === null;
+
   const cloneUrl = resolveGitHubCloneUrl(targetPath);
   if (cloneUrl) {
+    if (!allowRemoteClone) {
+      throw createScanError(
+        403,
+        "Remote GitHub repository cloning is disabled for this endpoint",
+        "SCAN_REMOTE_CLONE_DISABLED"
+      );
+    }
+
     const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
     const cloneFn = options.cloneFn || defaultCloneRepo;
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
-      const localResult = await scanLocalDirectory(tmpCloneDir);
+      const localResult = await scanLocalDirectory(tmpCloneDir, { allowedRoot: tmpCloneDir });
       const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
       const detected = { ...localResult.detected, projectName: repoBaseName };
       return {
@@ -171,23 +231,95 @@ export async function scanRepository(targetPath, options = {}) {
     }
   }
 
-  return scanLocalDirectory(targetPath);
+  return scanLocalDirectory(targetPath, { allowedRoot });
 }
 
-async function scanLocalDirectory(targetPath) {
-  const resolved = path.resolve(targetPath);
-  const stat = await fs.stat(resolved).catch(() => null);
-  if (!stat || !stat.isDirectory()) {
-    throw new Error(`Directory not found: "${resolved}"`);
+async function resolveContainedDirectory(targetPath, allowedRoot) {
+  const realRoot = await resolveRealPathWithFallback(allowedRoot);
+  const candidateLexical = path.resolve(realRoot, targetPath);
+
+  if (!isPathInside(realRoot, candidateLexical, { allowEqual: true })) {
+    throw createScanError(
+      403,
+      "Scan target must be inside the allowed workspace directory",
+      "SCAN_OUTSIDE_ROOT"
+    );
   }
 
-  const rootPkg = await readIfExists(path.join(resolved, "package.json"));
-  const frontendPkg = await readIfExists(path.join(resolved, "frontend/package.json"));
-  const backendPkg = await readIfExists(path.join(resolved, "backend/package.json"));
-  const rootReq = await readIfExists(path.join(resolved, "requirements.txt"));
-  const backendReq = await readIfExists(path.join(resolved, "backend/requirements.txt"));
-  const goMod = (await readIfExists(path.join(resolved, "go.mod"))) || (await readIfExists(path.join(resolved, "backend/go.mod")));
-  const indexHtml = (await readIfExists(path.join(resolved, "index.html"))) || (await readIfExists(path.join(resolved, "frontend/index.html")));
+  let realTarget;
+  try {
+    realTarget = await fs.realpath(candidateLexical);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      const lstatInfo = await fs.lstat(candidateLexical).catch(() => null);
+      if (lstatInfo?.isSymbolicLink()) {
+        throw createScanError(
+          403,
+          "Scan target must be inside the allowed workspace directory",
+          "SCAN_OUTSIDE_ROOT"
+        );
+      }
+      const fallbackReal = await resolveRealPathWithFallback(candidateLexical);
+      if (!isPathInside(realRoot, fallbackReal, { allowEqual: true })) {
+        throw createScanError(
+          403,
+          "Scan target must be inside the allowed workspace directory",
+          "SCAN_OUTSIDE_ROOT"
+        );
+      }
+      throw createScanError(
+        400,
+        "Directory not found inside the allowed workspace directory",
+        "SCAN_NOT_FOUND"
+      );
+    }
+    throw err;
+  }
+
+  if (!isPathInside(realRoot, realTarget, { allowEqual: true })) {
+    throw createScanError(
+      403,
+      "Scan target must be inside the allowed workspace directory",
+      "SCAN_OUTSIDE_ROOT"
+    );
+  }
+
+  return { resolved: realTarget, realRoot };
+}
+
+async function scanLocalDirectory(targetPath, { allowedRoot = null } = {}) {
+  let resolved;
+  let realRoot = null;
+
+  if (allowedRoot !== null && allowedRoot !== undefined) {
+    ({ resolved, realRoot } = await resolveContainedDirectory(targetPath, allowedRoot));
+  } else {
+    resolved = path.resolve(targetPath);
+  }
+
+  const stat = await fs.stat(resolved).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    if (realRoot) {
+      throw createScanError(
+        400,
+        "Directory not found inside the allowed workspace directory",
+        "SCAN_NOT_FOUND"
+      );
+    }
+    throw createScanError(400, `Directory not found: "${resolved}"`, "SCAN_NOT_FOUND");
+  }
+
+  const rootPkg = await readIfExists(path.join(resolved, "package.json"), realRoot);
+  const frontendPkg = await readIfExists(path.join(resolved, "frontend/package.json"), realRoot);
+  const backendPkg = await readIfExists(path.join(resolved, "backend/package.json"), realRoot);
+  const rootReq = await readIfExists(path.join(resolved, "requirements.txt"), realRoot);
+  const backendReq = await readIfExists(path.join(resolved, "backend/requirements.txt"), realRoot);
+  const goMod =
+    (await readIfExists(path.join(resolved, "go.mod"), realRoot)) ||
+    (await readIfExists(path.join(resolved, "backend/go.mod"), realRoot));
+  const indexHtml =
+    (await readIfExists(path.join(resolved, "index.html"), realRoot)) ||
+    (await readIfExists(path.join(resolved, "frontend/index.html"), realRoot));
 
   const pkgSignals = [rootPkg, frontendPkg, backendPkg].map(detectFromPackageJson);
   const pySignals = [rootReq, backendReq].map(detectFromPython);

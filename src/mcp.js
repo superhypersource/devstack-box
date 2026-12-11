@@ -150,12 +150,19 @@ function normalizeFrame(raw) {
   return { kind: "request", id: raw.id, message: normalized };
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, options = {}) {
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
     case "devstack_scan_repo": {
-      const scan = await scanRepository(args.target);
+      const allowedRoot =
+        options.allowedRoot !== undefined
+          ? options.allowedRoot
+          : options.workspaceRoot !== undefined
+            ? options.workspaceRoot
+            : process.cwd();
+      const allowRemoteClone = options.allowRemoteClone === true;
+      const scan = await scanRepository(args.target, { allowedRoot, allowRemoteClone });
       return {
         sourceType: scan.sourceType,
         detected: scan.detected,
@@ -178,7 +185,7 @@ async function executeMcpTool(name, args) {
   }
 }
 
-export function createMcpServer() {
+export function createMcpServer(options = {}) {
   const server = new Server(
     { name: "devstack-box", version: "1.0.0" },
     { capabilities: { tools: {} } }
@@ -215,7 +222,7 @@ export function createMcpServer() {
     }
 
     try {
-      const result = await executeMcpTool(toolName, toolArgs);
+      const result = await executeMcpTool(toolName, toolArgs, options);
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         isError: false,
@@ -237,13 +244,13 @@ export function createMcpServer() {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box backed by @modelcontextprotocol/sdk.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   const frame = normalizeFrame(raw);
   if (frame.kind === "error") {
     return frame.response;
   }
 
-  const server = createMcpServer();
+  const server = createMcpServer(options);
   let resolveResponse;
   const responsePromise = new Promise((resolve) => {
     resolveResponse = resolve;
@@ -270,8 +277,8 @@ export async function handleMcpMessage(raw) {
   }
 }
 
-export async function startMcpStdioServer() {
-  const server = createMcpServer();
+export async function startMcpStdioServer(options = {}) {
+  const server = createMcpServer(options);
   const sdkInput = new PassThrough();
   const transport = new StdioServerTransport(sdkInput, process.stdout);
 
