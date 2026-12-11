@@ -120,7 +120,7 @@ export const STACK_OPTIONS = {
       description: "Run open-source LLMs locally inside a container",
       port: 11434,
       containerPort: 11434,
-      image: "ollama/ollama:latest",
+      image: "ollama/ollama:0.5.7",
       extensions: [],
     },
     {
@@ -129,7 +129,7 @@ export const STACK_OPTIONS = {
       description: "Vector store for RAG and AI memory",
       port: 8001,
       containerPort: 8000,
-      image: "chromadb/chroma:latest",
+      image: "chromadb/chroma:0.6.3",
       extensions: [],
     },
     {

@@ -55,12 +55,28 @@ EXPOSE 80
     <script>
       const form = document.getElementById("chat-form");
       const messages = document.getElementById("messages");
+      function appendMessage(label, labelClass, text) {
+        const row = document.createElement("div");
+        const prefix = document.createElement("span");
+        prefix.className = labelClass;
+        prefix.textContent = label;
+        const body = document.createElement("span");
+        body.textContent = " " + String(text ?? "");
+        row.append(prefix, body);
+        messages.appendChild(row);
+      }
+      function appendError(text) {
+        const row = document.createElement("div");
+        row.className = "text-rose-400";
+        row.textContent = String(text ?? "");
+        messages.appendChild(row);
+      }
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const input = document.getElementById("prompt");
         const prompt = input.value.trim();
         if (!prompt) return;
-        messages.innerHTML += \`<div><span class="text-sky-400 font-semibold">You:</span> \${prompt}</div>\`;
+        appendMessage("You:", "text-sky-400 font-semibold", prompt);
         input.value = "";
         try {
           const res = await fetch("http://localhost:8000/api/chat", {
@@ -69,9 +85,9 @@ EXPOSE 80
             body: JSON.stringify({ prompt }),
           });
           const data = await res.json();
-          messages.innerHTML += \`<div><span class="text-emerald-400 font-semibold">AI:</span> \${data.reply || data.detail}</div>\`;
+          appendMessage("AI:", "text-emerald-400 font-semibold", data.reply || data.detail || "");
         } catch (err) {
-          messages.innerHTML += \`<div class="text-rose-400">Backend unreachable: \${err.message}</div>\`;
+          appendError("Backend unreachable: " + (err && err.message ? err.message : String(err)));
         }
         messages.scrollTop = messages.scrollHeight;
       });
