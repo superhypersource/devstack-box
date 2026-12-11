@@ -1038,3 +1038,106 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.rm(scanDir, { recursive: true, force: true });
   }
 });
+
+test("Browser Studio /api/catalog exposes defaultContact and /api/generate branches on explicit mode", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-mode-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // 1. /api/catalog includes defaultContact for every Business Pack
+    const catalog = await (await fetch(`${baseUrl}/api/catalog`)).json();
+    assert.equal(catalog.packs["clinic-box"].defaultContact, "+91-98000-00001");
+    assert.equal(catalog.packs["dukaan-box"].defaultContact, "+91-98000-00002");
+    assert.equal(catalog.packs["coaching-box"].defaultContact, "+91-98000-00003");
+
+    // 2. mode: "stack" ignores a stale pack field and generates custom stack files
+    const stackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "stack",
+        projectName: "custom-next-gin",
+        pack: "clinic-box",
+        frontend: "nextjs",
+        backend: "gin",
+        database: "redis",
+        ai: "none",
+      }),
+    });
+    assert.equal(stackRes.status, 200);
+    const stackData = await stackRes.json();
+    assert.ok(stackData.files["backend/main.go"], "Expected Go Gin backend, not clinic-box FastAPI");
+    assert.equal(stackData.files["db/init.sql"], undefined, "Must not include clinic-box SQL overlay");
+    assert.match(stackData.files["docker-compose.yml"], /redis:/);
+
+    // 3. mode: "pack" applies brandName and contact to generated pack files
+    const packRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "pack",
+        projectName: "sharma-clinic",
+        pack: "clinic-box",
+        brandName: "Sharma Care Hospital",
+        contact: "+91-99112-23344",
+      }),
+    });
+    assert.equal(packRes.status, 200);
+    const packData = await packRes.json();
+    assert.match(packData.files["frontend/index.html"], /Sharma Care Hospital/);
+    assert.match(packData.files["frontend/index.html"], /\+91-99112-23344/);
+    assert.match(packData.files["backend/main.py"], /Sharma Care Hospital/);
+    assert.match(packData.files["backend/main.py"], /\+91-99112-23344/);
+
+    // 4. Backward compatibility: pack without mode still generates the Business Pack
+    const legacyPackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        pack: "clinic-box",
+        brandName: "Legacy Clinic",
+        contact: "+91-90000-12345",
+      }),
+    });
+    assert.equal(legacyPackRes.status, 200);
+    const legacyPackData = await legacyPackRes.json();
+    assert.match(legacyPackData.files["frontend/index.html"], /Legacy Clinic/);
+    assert.match(legacyPackData.files["frontend/index.html"], /\+91-90000-12345/);
+
+    // 5. Invalid mode returns 400
+    const invalidModeRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "invalid-mode",
+        frontend: "bootstrap",
+      }),
+    });
+    assert.equal(invalidModeRes.status, 400);
+
+    // 6. mode: "pack" without pack ID returns 400
+    const missingPackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "pack",
+        projectName: "no-pack",
+      }),
+    });
+    assert.equal(missingPackRes.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
