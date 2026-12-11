@@ -1,78 +1,103 @@
+import crypto from "node:crypto";
 import { findOption } from "./catalog.js";
 import { AI_TEMPLATES, BACKEND_TEMPLATES, FRONTEND_TEMPLATES } from "./templates.js";
 
+function generateSecret() {
+  return crypto.randomBytes(16).toString("hex");
+}
+
 const DB_COMPOSE_BUILDERS = {
-  postgres: () => ({
-    lines: [
-      "  postgres:",
-      "    image: postgres:16-alpine",
-      "    restart: unless-stopped",
-      "    environment:",
-      "      POSTGRES_USER: ${POSTGRES_USER:-devuser}",
-      "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpass}",
-      "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
-      "    ports:",
-      '      - "5432:5432"',
-      "    volumes:",
-      "      - postgres_data:/var/lib/postgresql/data",
-      "    healthcheck:",
-      '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-devuser}"]',
-      "      interval: 10s",
-      "      timeout: 5s",
-      "      retries: 5",
-      "    networks:",
-      "      - devstack-net",
-    ],
-    volume: "  postgres_data:",
-    envLines: [
-      "POSTGRES_USER=devuser",
-      "POSTGRES_PASSWORD=devpass",
-      "POSTGRES_DB=appdb",
-      "DATABASE_URL=postgresql://devuser:devpass@postgres:5432/appdb",
-    ],
-  }),
+  postgres: () => {
+    const password = generateSecret();
+    return {
+      lines: [
+        "  postgres:",
+        "    image: postgres:16-alpine",
+        "    restart: unless-stopped",
+        "    environment:",
+        "      POSTGRES_USER: ${POSTGRES_USER:-appuser}",
+        "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
+        "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
+        "    ports:",
+        '      - "127.0.0.1:5432:5432"',
+        "    volumes:",
+        "      - postgres_data:/var/lib/postgresql/data",
+        "    healthcheck:",
+        '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
+        "    networks:",
+        "      - devstack-net",
+      ],
+      volume: "  postgres_data:",
+      envLines: [
+        "POSTGRES_USER=appuser",
+        `POSTGRES_PASSWORD=${password}`,
+        "POSTGRES_DB=appdb",
+        `DATABASE_URL=postgresql://appuser:${password}@postgres:5432/appdb`,
+      ],
+    };
+  },
 
-  mongodb: () => ({
-    lines: [
-      "  mongodb:",
-      "    image: mongo:7",
-      "    restart: unless-stopped",
-      "    ports:",
-      '      - "27017:27017"',
-      "    volumes:",
-      "      - mongo_data:/data/db",
-      "    networks:",
-      "      - devstack-net",
-    ],
-    volume: "  mongo_data:",
-    envLines: ["MONGO_URI=mongodb://mongodb:27017/appdb"],
-  }),
+  mongodb: () => {
+    const password = generateSecret();
+    return {
+      lines: [
+        "  mongodb:",
+        "    image: mongo:7",
+        "    restart: unless-stopped",
+        "    environment:",
+        "      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
+        "      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
+        "    ports:",
+        '      - "127.0.0.1:27017:27017"',
+        "    volumes:",
+        "      - mongo_data:/data/db",
+        "    networks:",
+        "      - devstack-net",
+      ],
+      volume: "  mongo_data:",
+      envLines: [
+        "MONGO_INITDB_ROOT_USERNAME=appuser",
+        `MONGO_INITDB_ROOT_PASSWORD=${password}`,
+        `MONGO_URI=mongodb://appuser:${password}@mongodb:27017/appdb?authSource=admin`,
+      ],
+    };
+  },
 
-  redis: () => ({
-    lines: [
-      "  redis:",
-      "    image: redis:7-alpine",
-      "    restart: unless-stopped",
-      "    ports:",
-      '      - "6379:6379"',
-      "    volumes:",
-      "      - redis_data:/data",
-      "    networks:",
-      "      - devstack-net",
-    ],
-    volume: "  redis_data:",
-    envLines: ["REDIS_URL=redis://redis:6379"],
-  }),
+  redis: () => {
+    const password = generateSecret();
+    return {
+      lines: [
+        "  redis:",
+        "    image: redis:7-alpine",
+        "    restart: unless-stopped",
+        '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+        "    ports:",
+        '      - "127.0.0.1:6379:6379"',
+        "    volumes:",
+        "      - redis_data:/data",
+        "    networks:",
+        "      - devstack-net",
+      ],
+      volume: "  redis_data:",
+      envLines: [
+        `REDIS_PASSWORD=${password}`,
+        `REDIS_URL=redis://:${password}@redis:6379`,
+      ],
+    };
+  },
 };
 
 const AI_COMPOSE_BUILDERS = {
   ollama: () => ({
     lines: [
       "  ollama:",
-      "    image: ollama/ollama:latest",
+      "    image: ollama/ollama:0.5.7",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "11434:11434"',
+      '      - "127.0.0.1:11434:11434"',
       "    volumes:",
       "      - ollama_data:/root/.ollama",
       "    networks:",
@@ -88,10 +113,10 @@ const AI_COMPOSE_BUILDERS = {
   chromadb: () => ({
     lines: [
       "  chromadb:",
-      "    image: chromadb/chroma:latest",
+      "    image: chromadb/chroma:0.6.3",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "8001:8000"',
+      '      - "127.0.0.1:8001:8000"',
       "    volumes:",
       "      - chroma_data:/chroma/chroma",
       "    networks:",
@@ -107,7 +132,7 @@ const AI_COMPOSE_BUILDERS = {
       "    build: ./ai-service",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "8100:8100"',
+      '      - "127.0.0.1:8100:8100"',
       "    env_file:",
       "      - .env",
       "    volumes:",

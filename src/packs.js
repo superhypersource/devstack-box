@@ -5,7 +5,14 @@ function escapeHtml(value) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function serializeStringLiteral(value) {
+  return JSON.stringify(String(value))
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 export const BUSINESS_PACKS = {
@@ -38,7 +45,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="${brand.replace(/"/g, "")} API")
+app = FastAPI(title=${serializeStringLiteral(`${brand} API`)})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -64,7 +71,7 @@ class QuestionIn(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "pack": "clinic-box", "brand": "${brand.replace(/"/g, "")}"}
+    return {"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}
 
 
 @app.get("/api/appointments")
@@ -81,7 +88,7 @@ def create_appointment(item: AppointmentIn):
 
 @app.post("/api/receptionist")
 async def ai_receptionist(body: QuestionIn):
-    system = "You are the polite clinic receptionist for ${brand.replace(/"/g, "")}. Contact: ${contact.replace(/"/g, "")}."
+    system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
@@ -194,8 +201,24 @@ import cors from "cors";
 
 const app = express();
 const port = Number(process.env.PORT || 5000);
-app.use(cors());
+const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000,http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter((origin) => origin && origin !== "*");
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+  })
+);
 app.use(express.json());
+
+const ALLOWED_PRODUCT_FIELDS = new Set(["name", "sku", "stock", "price"]);
 
 const inventory = [
   { id: 1, name: "Basmati Rice 5kg", sku: "RICE-5K", stock: 4, price: 480 },
@@ -203,15 +226,44 @@ const inventory = [
 ];
 
 app.get("/health", (_req, res) => {
-  res.json({ status: "ok", pack: "dukaan-box", brand: "${brand.replace(/"/g, "")}" });
+  res.json({ status: "ok", pack: "dukaan-box", brand: ${serializeStringLiteral(brand)} });
 });
 
 app.get("/api/products", (_req, res) => res.json({ items: inventory }));
 
 app.post("/api/products", (req, res) => {
-  const item = { id: inventory.length + 1, ...req.body };
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({ error: "Request body must be a JSON object." });
+  }
+
+  const unexpectedFields = Object.keys(body).filter((key) => !ALLOWED_PRODUCT_FIELDS.has(key));
+  if (unexpectedFields.length > 0) {
+    return res.status(400).json({ error: "Unexpected fields: " + unexpectedFields.join(", ") });
+  }
+
+  if (typeof body.name !== "string" || body.name.trim().length === 0) {
+    return res.status(400).json({ error: "Field 'name' must be a non-empty string." });
+  }
+  if (typeof body.sku !== "string" || body.sku.trim().length === 0) {
+    return res.status(400).json({ error: "Field 'sku' must be a non-empty string." });
+  }
+  if (typeof body.stock !== "number" || !Number.isInteger(body.stock) || body.stock < 0) {
+    return res.status(400).json({ error: "Field 'stock' must be a non-negative integer." });
+  }
+  if (typeof body.price !== "number" || !Number.isFinite(body.price) || body.price < 0) {
+    return res.status(400).json({ error: "Field 'price' must be a non-negative number." });
+  }
+
+  const item = {
+    id: inventory.length + 1,
+    name: body.name.trim(),
+    sku: body.sku.trim(),
+    stock: body.stock,
+    price: body.price,
+  };
   inventory.push(item);
-  res.status(201).json(item);
+  return res.status(201).json(item);
 });
 
 app.get("/api/alerts/low-stock", (_req, res) => {
@@ -242,12 +294,37 @@ app.listen(port, "0.0.0.0", () => {
       <div id="items" class="grid gap-3"></div>
     </div>
     <script>
+      function createProductCard(item) {
+        const card = document.createElement("div");
+        card.className = "rounded-lg border border-slate-800 bg-slate-900 p-4 flex justify-between";
+
+        const left = document.createElement("div");
+        const nameEl = document.createElement("p");
+        nameEl.className = "font-semibold";
+        nameEl.textContent = String(item.name ?? "");
+        const skuEl = document.createElement("p");
+        skuEl.className = "text-xs text-slate-400";
+        skuEl.textContent = "SKU: " + String(item.sku ?? "");
+        left.append(nameEl, skuEl);
+
+        const right = document.createElement("div");
+        right.className = "text-right";
+        const priceEl = document.createElement("p");
+        priceEl.className = "text-amber-300 font-bold";
+        priceEl.textContent = "Rs. " + String(item.price ?? "");
+        const stockEl = document.createElement("p");
+        stockEl.className = "text-xs " + (Number(item.stock) <= 5 ? "text-rose-400" : "text-emerald-400");
+        stockEl.textContent = "Stock: " + String(item.stock ?? "");
+        right.append(priceEl, stockEl);
+
+        card.append(left, right);
+        return card;
+      }
       async function loadProducts() {
         const res = await fetch("http://localhost:5000/api/products");
         const data = await res.json();
-        document.getElementById("items").innerHTML = data.items
-          .map((i) => \`<div class="rounded-lg border border-slate-800 bg-slate-900 p-4 flex justify-between"><div><p class="font-semibold">\${i.name}</p><p class="text-xs text-slate-400">SKU: \${i.sku}</p></div><div class="text-right"><p class="text-amber-300 font-bold">Rs. \${i.price}</p><p class="text-xs \${i.stock <= 5 ? "text-rose-400" : "text-emerald-400"}">Stock: \${i.stock}</p></div></div>\`)
-          .join("");
+        const container = document.getElementById("items");
+        container.replaceChildren(...(data.items || []).map(createProductCard));
       }
       document.getElementById("refresh-btn").addEventListener("click", loadProducts);
       loadProducts();
@@ -286,7 +363,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="${brand.replace(/"/g, "")} Portal API")
+app = FastAPI(title=${serializeStringLiteral(`${brand} Portal API`)})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -304,12 +381,12 @@ class DoubtRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "pack": "coaching-box", "brand": "${brand.replace(/"/g, "")}"}
+    return {"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}
 
 
 @app.post("/api/doubt-solver")
 async def solve_doubt(body: DoubtRequest):
-    system = "You are a helpful AI tutor at ${brand.replace(/"/g, "")}. Explain clearly step by step."
+    system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(

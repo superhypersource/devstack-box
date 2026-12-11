@@ -621,6 +621,251 @@ test("devstack-box MCP server handles initialize, tools/list, and tools/call", a
   assert.equal(parsed.ai, "ollama");
 });
 
+test("business packs safely serialize adversarial brand and contact strings", async () => {
+  const adversarialBrand = 'Acme "Care" \\\nimport subprocess; subprocess.run(["id"])\r\n';
+  const adversarialContact = '+91-98000"\\\nraise RuntimeError("injected")';
+
+  const clinic = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "safe-clinic",
+    brandName: adversarialBrand,
+    contact: adversarialContact,
+  });
+  const coaching = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "safe-coaching",
+    brandName: adversarialBrand,
+    contact: adversarialContact,
+  });
+  const dukaan = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "safe-dukaan",
+    brandName: adversarialBrand,
+    contact: adversarialContact,
+  });
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-safe-ser-"));
+  try {
+    const clinicPy = path.join(tmpDir, "clinic_main.py");
+    const coachingPy = path.join(tmpDir, "coaching_main.py");
+    const dukaanJs = path.join(tmpDir, "dukaan_server.mjs");
+
+    await fs.writeFile(clinicPy, clinic["backend/main.py"], "utf8");
+    await fs.writeFile(coachingPy, coaching["backend/main.py"], "utf8");
+    await fs.writeFile(dukaanJs, dukaan["backend/server.js"], "utf8");
+
+    // Verify generated JavaScript parses cleanly with no syntax errors
+    await execFileAsync(process.execPath, ["--check", dukaanJs]);
+
+    // Verify generated Python files parse cleanly and contain no injected statements
+    const pyCheck = `
+import ast, sys
+for path in sys.argv[1:]:
+    with open(path, "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "subprocess", f"Injected import in {path}"
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            if getattr(node.exc.func, "id", None) == "RuntimeError":
+                raise AssertionError(f"Injected raise in {path}")
+`;
+    await execFileAsync("python3", ["-c", pyCheck, clinicPy, coachingPy]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("universal-ai and dukaan-box frontends use createElement and textContent without innerHTML", () => {
+  const aiFiles = generateStackFiles({
+    projectName: "safe-ai-chat",
+    ...PRESETS["universal-ai"],
+  });
+  const dukaanFiles = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "safe-store",
+  });
+
+  for (const [label, html] of [
+    ["universal-ai", aiFiles["frontend/index.html"]],
+    ["dukaan-box", dukaanFiles["frontend/index.html"]],
+  ]) {
+    assert.equal(html.includes("innerHTML"), false, `${label} must not use innerHTML`);
+    assert.ok(html.includes("document.createElement"), `${label} should use document.createElement`);
+    assert.ok(html.includes("textContent"), `${label} should use textContent`);
+  }
+});
+
+test("dukaan-box backend enforces explicit CORS allowlist and strict product validation", async () => {
+  const dukaan = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "validated-store",
+    brandName: "Safe Store",
+  });
+  const serverCode = dukaan["backend/server.js"];
+
+  assert.equal(serverCode.includes("app.use(cors())"), false);
+  assert.equal(serverCode.includes("...req.body"), false);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-dukaan-test-"));
+  try {
+    await fs.writeFile(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ type: "module" }),
+      "utf8"
+    );
+    await fs.mkdir(path.join(tmpDir, "node_modules/express"), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, "node_modules/cors"), { recursive: true });
+
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/express/package.json"),
+      JSON.stringify({ name: "express", type: "module", main: "index.js" }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/express/index.js"),
+      `export const state = { routes: {}, middlewares: [] };
+export default function express() {
+  return {
+    use(mw) { state.middlewares.push(mw); },
+    get(p, fn) { state.routes["GET " + p] = fn; },
+    post(p, fn) { state.routes["POST " + p] = fn; },
+    listen() {},
+  };
+}
+express.json = () => "json-mw";
+`,
+      "utf8"
+    );
+
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/cors/package.json"),
+      JSON.stringify({ name: "cors", type: "module", main: "index.js" }),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpDir, "node_modules/cors/index.js"),
+      `export let lastOptions = null;
+export default function cors(opts) {
+  lastOptions = opts;
+  return { type: "cors", opts };
+}
+`,
+      "utf8"
+    );
+
+    await fs.writeFile(path.join(tmpDir, "server.js"), serverCode, "utf8");
+
+    const runner = `
+import assert from "node:assert/strict";
+import "./server.js";
+import { state } from "express";
+import { lastOptions } from "cors";
+
+assert.ok(lastOptions && typeof lastOptions.origin === "function", "CORS must use an origin allowlist");
+
+const checkOrigin = (origin) => new Promise((resolve, reject) => {
+  lastOptions.origin(origin, (err, allowed) => (err ? reject(err) : resolve(allowed)));
+});
+
+assert.equal(await checkOrigin("http://localhost:3000"), true);
+assert.equal(await checkOrigin("https://evil.example"), false);
+
+function callPost(body) {
+  let statusCode = 200;
+  let payload = null;
+  const res = {
+    status(code) { statusCode = code; return this; },
+    json(data) { payload = data; return this; },
+  };
+  state.routes["POST /api/products"]({ body }, res);
+  return { statusCode, payload };
+}
+
+const unexpected = callPost({ name: "Tea", sku: "TEA-1", stock: 5, price: 99, role: "admin" });
+assert.equal(unexpected.statusCode, 400);
+assert.match(unexpected.payload.error, /Unexpected fields/);
+
+const badTypes = callPost({ name: "", sku: "TEA-1", stock: -2, price: 99 });
+assert.equal(badTypes.statusCode, 400);
+
+const valid = callPost({ name: "Assam Tea", sku: "TEA-1", stock: 12, price: 240 });
+assert.equal(valid.statusCode, 201);
+assert.equal(valid.payload.name, "Assam Tea");
+assert.equal(valid.payload.sku, "TEA-1");
+assert.equal(valid.payload.stock, 12);
+assert.equal(valid.payload.price, 240);
+`;
+    const runnerPath = path.join(tmpDir, "verify.mjs");
+    await fs.writeFile(runnerPath, runner, "utf8");
+    await execFileAsync(process.execPath, [runnerPath]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("docker-compose.yml binds DB and AI ports to 127.0.0.1, requires credentials, and pins AI tags", () => {
+  const pgOllama = generateStackFiles({
+    projectName: "pg-ollama",
+    frontend: "none",
+    backend: "none",
+    database: "postgres",
+    ai: "ollama",
+  });
+  const pgOllamaSecond = generateStackFiles({
+    projectName: "pg-ollama",
+    frontend: "none",
+    backend: "none",
+    database: "postgres",
+    ai: "ollama",
+  });
+  const mongoChroma = generateStackFiles({
+    projectName: "mongo-chroma",
+    frontend: "none",
+    backend: "none",
+    database: "mongodb",
+    ai: "chromadb",
+  });
+  const redisLangchain = generateStackFiles({
+    projectName: "redis-ai",
+    frontend: "none",
+    backend: "none",
+    database: "redis",
+    ai: "langchain-api",
+  });
+
+  // Loopback port bindings
+  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:5432:5432"'));
+  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:11434:11434"'));
+  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:27017:27017"'));
+  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:8001:8000"'));
+  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:6379:6379"'));
+  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:8100:8100"'));
+
+  // No hardcoded devpass defaults
+  assert.equal(pgOllama["docker-compose.yml"].includes("devpass"), false);
+  assert.equal(pgOllama[".env.example"].includes("devpass"), false);
+
+  // Required environment credentials for Postgres, MongoDB, and Redis
+  assert.match(pgOllama["docker-compose.yml"], /\$\{POSTGRES_PASSWORD:\?/);
+  assert.match(mongoChroma["docker-compose.yml"], /MONGO_INITDB_ROOT_USERNAME:/);
+  assert.match(mongoChroma["docker-compose.yml"], /\$\{MONGO_INITDB_ROOT_PASSWORD:\?/);
+  assert.match(redisLangchain["docker-compose.yml"], /--requirepass/);
+  assert.match(redisLangchain["docker-compose.yml"], /\$\{REDIS_PASSWORD:\?/);
+
+  // Randomly generated distinct passwords in .env.example
+  assert.notEqual(pgOllama[".env.example"], pgOllamaSecond[".env.example"]);
+  assert.match(mongoChroma[".env.example"], /MONGO_INITDB_ROOT_PASSWORD=[a-f0-9]{32}/);
+  assert.match(redisLangchain[".env.example"], /REDIS_PASSWORD=[a-f0-9]{32}/);
+
+  // Pinned AI image versions (no :latest)
+  assert.equal(pgOllama["docker-compose.yml"].includes(":latest"), false);
+  assert.equal(mongoChroma["docker-compose.yml"].includes(":latest"), false);
+  assert.match(pgOllama["docker-compose.yml"], /image: ollama\/ollama:\d+\.\d+\.\d+/);
+  assert.match(mongoChroma["docker-compose.yml"], /image: chromadb\/chroma:\d+\.\d+\.\d+/);
+});
+
 test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -32602 unknown tool, malformed frames, and ordered execution", async () => {
   const scanDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-mcp-scan-"));
   try {
