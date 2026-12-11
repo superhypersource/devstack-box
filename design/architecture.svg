@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" role="img" aria-label="devstack-box modular architecture">
+  <rect width="880" height="300" rx="16" fill="#09090B" />
+  <rect x="16" y="16" width="848" height="268" rx="12" fill="#111116" stroke="#27272A" />
+
+  <text x="40" y="54" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, monospace" font-size="18" font-weight="700">devstack-box · CLI + MCP + Browser Studio</text>
+  <text x="40" y="76" fill="#A1A1AA" font-family="system-ui, sans-serif" font-size="12">Standalone container generator with zero external runtime dependencies</text>
+
+  <!-- Inputs -->
+  <rect x="40" y="106" width="210" height="144" rx="10" fill="#18181B" stroke="#3F3F46" />
+  <text x="58" y="132" fill="#FAFAFA" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Input Surfaces</text>
+  <text x="58" y="158" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="11">--idea "Natural Language"</text>
+  <text x="58" y="180" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="11">--pack clinic|dukaan|coaching</text>
+  <text x="58" y="202" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="11">--scan local | owner/repo</text>
+  <text x="58" y="224" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="11">--ui / --mcp (JSON-RPC 2.0)</text>
+
+  <!-- Arrow 1 -->
+  <path d="M250 178 L315 178" stroke="#38BDF8" stroke-width="2" />
+  <polygon points="315,173 326,178 315,183" fill="#38BDF8" />
+
+  <!-- Core Engine -->
+  <rect x="330" y="106" width="220" height="144" rx="10" fill="#18181B" stroke="#8B5CF6" />
+  <text x="348" y="132" fill="#C4B5FD" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Pure Core Modules</text>
+  <text x="348" y="158" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">planner.js   (Idea -&gt; Stack)</text>
+  <text x="348" y="180" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">scanner.js   (Repo Signals)</text>
+  <text x="348" y="202" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">packs.js     (White-Label)</text>
+  <text x="348" y="224" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">generators.js(Compose/Dev)</text>
+
+  <!-- Arrow 2 -->
+  <path d="M550 178 L615 178" stroke="#10B981" stroke-width="2" />
+  <polygon points="615,173 626,178 615,183" fill="#10B981" />
+
+  <!-- Outputs -->
+  <rect x="630" y="106" width="210" height="144" rx="10" fill="#18181B" stroke="#10B981" />
+  <text x="648" y="132" fill="#6EE7B7" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Shippable Output</text>
+  <text x="648" y="158" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">docker-compose.yml</text>
+  <text x="648" y="180" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">.devcontainer/devcontainer.json</text>
+  <text x="648" y="202" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">Dockerfile + Service Code</text>
+  <text x="648" y="224" fill="#E4E4E7" font-family="ui-monospace, monospace" font-size="11">db/init.sql + .env.example</text>
+</svg>
