@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#38BDF8" />
+    <title>devstack-box — Modular Docker, DevContainer &amp; Business-in-a-Box Generator</title>
+    <meta
+      name="description"
+      content="Generate modular Docker Compose, VS Code DevContainer, Idea-to-Stack, and white-label Business-in-a-Box environments from CLI, MCP, or Browser Studio."
+    />
+    <link rel="canonical" href="https://superhypersource.github.io/devstack-box/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="devstack-box — Modular Docker &amp; AI Stack Studio" />
+    <meta
+      property="og:description"
+      content="One-command Docker, DevContainer, Ollama AI, and Business-in-a-Box stacks by superhypersource."
+    />
+    <meta property="og:url" content="https://superhypersource.github.io/devstack-box/" />
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
+    <header class="border-b border-zinc-800 bg-zinc-900/70">
+      <div class="mx-auto max-w-5xl px-6 py-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider text-sky-400">superhypersource</span>
+          <h1 class="text-2xl font-bold tracking-tight text-white">devstack-box</h1>
+        </div>
+        <div class="flex flex-wrap gap-3 text-sm">
+          <a
+            href="https://github.com/superhypersource/devstack-box"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500"
+          >
+            GitHub Repo
+          </a>
+          <a
+            href="https://superhypersource.github.io/repostitch/"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500"
+          >
+            RepoStitch
+          </a>
+          <a
+            href="https://superhypersource.github.io/super-cli/"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500"
+          >
+            Super CLI
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main class="mx-auto max-w-5xl px-6 py-10 space-y-10">
+      <section class="space-y-4">
+        <h2 class="text-3xl sm:text-4xl font-bold text-white">
+          Turn Ideas, Repos &amp; Business Packs into Ready-to-Run Containers.
+        </h2>
+        <p class="max-w-3xl text-zinc-400">
+          Zero-dependency Node.js CLI, JSON-RPC 2.0 MCP server, and local Browser Studio that generates
+          <code class="text-sky-300">docker-compose.yml</code>, <code class="text-sky-300">.devcontainer/devcontainer.json</code>,
+          and starter code for Web, Backend, Database, and Local AI stacks.
+        </p>
+      </section>
+
+      <section class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-4">
+          <h3 class="text-lg font-semibold text-sky-400">Interactive Preset &amp; Pack Explorer</h3>
+          <div class="flex flex-wrap gap-2" id="preset-buttons"></div>
+          <pre id="cli-preview" class="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs font-mono text-emerald-300 overflow-x-auto"></pre>
+          <p id="pack-desc" class="text-sm text-zinc-400"></p>
+        </div>
+
+        <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-3">
+          <h3 class="text-lg font-semibold text-violet-400">Included Capabilities</h3>
+          <ul class="space-y-2 text-sm text-zinc-300 list-disc pl-5">
+            <li><strong>Idea Mode (<code>--idea</code>):</strong> Translates English/Hinglish app ideas into full Docker stacks.</li>
+            <li><strong>Universal AI Kit (<code>universal-ai</code>):</strong> Tailwind Chat UI + FastAPI + Ollama Local LLM.</li>
+            <li><strong>Business-in-a-Box Packs:</strong> White-label <code>clinic-box</code>, <code>dukaan-box</code>, and <code>coaching-box</code>.</li>
+            <li><strong>Repo Scanner (<code>--scan</code>):</strong> Detects stacks from local folders or GitHub URLs + Possibility Engine.</li>
+            <li><strong>MCP Native (<code>--mcp</code>):</strong> Exposes <code>devstack_*</code> tools over JSON-RPC 2.0 stdio.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const ITEMS = [
+        {
+          id: "universal-ai",
+          cmd: "npx devstack-box --preset universal-ai --name my-local-ai",
+          desc: "Wired Tailwind Chat UI + FastAPI /api/chat + Ollama offline LLM container.",
+        },
+        {
+          id: "clinic-box",
+          cmd: 'npx devstack-box --pack clinic-box --brand "CarePlus Clinic" --name careplus',
+          desc: "Patient appointment portal + FastAPI + PostgreSQL + Local AI receptionist.",
+        },
+        {
+          id: "dukaan-box",
+          cmd: 'npx devstack-box --pack dukaan-box --brand "Apna Dukaan" --name apna-dukaan',
+          desc: "Retail inventory, billing & low-stock alerts with Express + PostgreSQL.",
+        },
+        {
+          id: "idea-mode",
+          cmd: 'npx devstack-box --idea "Offline Hindi farm advisor AI" --name kisan-ai',
+          desc: "Automatic stack planner from natural-language requirements.",
+        },
+      ];
+      const container = document.getElementById("preset-buttons");
+      function selectItem(item) {
+        document.getElementById("cli-preview").textContent = item.cmd;
+        document.getElementById("pack-desc").textContent = item.desc;
+        container.querySelectorAll("button").forEach((b) => {
+          b.className =
+            "rounded-lg px-3 py-1.5 text-xs font-mono border " +
+            (b.dataset.id === item.id
+              ? "border-sky-400 bg-sky-500/20 text-sky-300"
+              : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-500");
+        });
+      }
+      ITEMS.forEach((item) => {
+        const btn = document.createElement("button");
+        btn.textContent = item.id;
+        btn.dataset.id = item.id;
+        btn.onclick = () => selectItem(item);
+        container.appendChild(btn);
+      });
+      selectItem(ITEMS[0]);
+    </script>
+  </body>
+</html>
