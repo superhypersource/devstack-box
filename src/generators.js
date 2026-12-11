@@ -6,6 +6,37 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+function parsePortOverride(value, label) {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+  const num =
+    typeof value === "number"
+      ? value
+      : /^\d+$/.test(String(value).trim())
+        ? Number(String(value).trim())
+        : NaN;
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new Error(`Invalid ${label} port "${value}". Expected an integer between 1 and 65535.`);
+  }
+  return num;
+}
+
+export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts = {}) {
+  const overrides = rawPorts && typeof rawPorts === "object" ? rawPorts : {};
+  const frontendOverride = parsePortOverride(overrides.frontend, "frontend");
+  const backendOverride = parsePortOverride(overrides.backend, "backend");
+  const databaseOverride = parsePortOverride(overrides.database ?? overrides.db, "database");
+  const aiOverride = parsePortOverride(overrides.ai, "ai");
+
+  return {
+    frontend: frontend.id !== "none" ? frontendOverride ?? frontend.port : null,
+    backend: backend.id !== "none" ? backendOverride ?? backend.port : null,
+    database: database.id !== "none" ? databaseOverride ?? database.port : null,
+    ai: ai.id !== "none" ? aiOverride ?? ai.port : null,
+  };
+}
+
 const DB_COMPOSE_SPECS = {
   postgres: {
     environment: [
@@ -93,8 +124,12 @@ const AI_COMPOSE_SPECS = {
   },
 };
 
-function buildCatalogComposeService(meta, spec) {
+function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
   const serviceName = spec.serviceName || meta.id;
+  const resolvedHostPort = hostPort ?? meta.port;
+  const portMapping = meta.portEnvVar
+    ? `127.0.0.1:\${${meta.portEnvVar}:-${resolvedHostPort}}:${meta.containerPort}`
+    : `127.0.0.1:${resolvedHostPort}:${meta.containerPort}`;
   const lines = [
     `  ${serviceName}:`,
     spec.build ? `    build: ${spec.build}` : `    image: ${meta.image}`,
@@ -112,7 +147,7 @@ function buildCatalogComposeService(meta, spec) {
     }
   }
 
-  lines.push("    ports:", `      - "127.0.0.1:${meta.port}:${meta.containerPort}"`);
+  lines.push("    ports:", `      - "${portMapping}"`);
 
   if (spec.envFile && spec.envFile.length > 0) {
     lines.push("    env_file:");
@@ -137,20 +172,28 @@ function buildCatalogComposeService(meta, spec) {
 
   lines.push("    networks:", "      - devstack-net");
 
+  const envLines = [
+    ...(meta.portEnvVar ? [`${meta.portEnvVar}=${resolvedHostPort}`] : []),
+    ...(spec.buildEnvLines ? spec.buildEnvLines(meta) : []),
+  ];
+
   return {
     lines,
     volume: spec.volume ?? null,
-    envLines: spec.buildEnvLines ? spec.buildEnvLines(meta) : [],
+    envLines,
   };
 }
 
-function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
+function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], hostPort = meta.port) {
+  const portMapping = meta.portEnvVar
+    ? `\${${meta.portEnvVar}:-${hostPort}}:${meta.containerPort}`
+    : `${hostPort}:${meta.containerPort}`;
   const lines = [
     `  ${name}:`,
     `    build: ./${buildDir}`,
     "    restart: unless-stopped",
     "    ports:",
-    `      - "${meta.port}:${meta.containerPort}"`,
+    `      - "${portMapping}"`,
     "    volumes:",
     `      - ./${buildDir}:/app`,
   ];
@@ -178,20 +221,20 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai }) {
+function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id]);
+    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id], ports.database);
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
   }
 
   if (ai.id !== "none") {
-    const aiSpec = buildCatalogComposeService(ai, AI_COMPOSE_SPECS[ai.id]);
+    const aiSpec = buildCatalogComposeService(ai, AI_COMPOSE_SPECS[ai.id], ports.ai);
     serviceBlocks.push(aiSpec.lines.join("\n"));
     if (aiSpec.volume) volumes.push(aiSpec.volume);
     envLines.push(...aiSpec.envLines);
@@ -213,16 +256,17 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
 
   if (backend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("backend", "backend", backend, backendDeps, backendEnv).join("\n")
+      buildComposeService("backend", "backend", backend, backendDeps, backendEnv, ports.backend).join("\n")
     );
-    envLines.unshift(`PORT=${backend.containerPort}`);
+    envLines.unshift(`BACKEND_PORT=${ports.backend}`, `PORT=${backend.containerPort}`);
   }
 
   const frontendDeps = backend.id !== "none" ? ["backend"] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n")
+      buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join("\n")
     );
+    envLines.unshift(`FRONTEND_PORT=${ports.frontend}`);
   }
 
   const composeSections = [
@@ -246,7 +290,7 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   };
 }
 
-function buildDevContainer({ projectName, frontend, backend, database, ai }) {
+function buildDevContainer({ projectName, frontend, backend, database, ai, ports }) {
   const extensions = new Set([
     ...frontend.extensions,
     ...backend.extensions,
@@ -266,7 +310,7 @@ function buildDevContainer({ projectName, frontend, backend, database, ai }) {
             ? database.id
             : "workspace";
 
-  const forwardPorts = [frontend.port, backend.port, database.port, ai.port].filter(Boolean);
+  const forwardPorts = [ports.frontend, ports.backend, ports.database, ports.ai].filter(Boolean);
 
   const devcontainer = {
     name: `${projectName} DevStack`,
@@ -284,12 +328,12 @@ function buildDevContainer({ projectName, frontend, backend, database, ai }) {
   return JSON.stringify(devcontainer, null, 2) + "\n";
 }
 
-function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
+function buildProjectReadme({ projectName, frontend, backend, database, ai, ports }) {
   const rows = [
-    ["Frontend", frontend.label, frontend.port ? `http://localhost:${frontend.port}` : "—"],
-    ["Backend", backend.label, backend.port ? `http://localhost:${backend.port}/health` : "—"],
-    ["Database", database.label, database.port ? `localhost:${database.port}` : "—"],
-    ["AI Layer", ai.label, ai.port ? `http://localhost:${ai.port}` : "—"],
+    ["Frontend", frontend.label, ports.frontend ? `http://localhost:${ports.frontend}` : "—"],
+    ["Backend", backend.label, ports.backend ? `http://localhost:${ports.backend}/health` : "—"],
+    ["Database", database.label, ports.database ? `localhost:${ports.database}` : "—"],
+    ["AI Layer", ai.label, ports.ai ? `http://localhost:${ports.ai}` : "—"],
   ]
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
@@ -343,11 +387,14 @@ export function generateStackFiles(rawConfig) {
     throw new Error("Select at least one component (frontend, backend, database, or ai).");
   }
 
+  const ports = resolveStackPorts({ frontend, backend, database, ai }, rawConfig.ports);
+
   const { composeYaml, envExample } = buildDockerCompose({
     frontend,
     backend,
     database,
     ai,
+    ports,
   });
 
   const files = {
@@ -358,10 +405,11 @@ export function generateStackFiles(rawConfig) {
       backend,
       database,
       ai,
+      ports,
     }),
     ".env.example": envExample,
     ".gitignore": "node_modules/\n.venv/\n__pycache__/\n.env\n.next/\ndist/\n",
-    "README.md": buildProjectReadme({ projectName, frontend, backend, database, ai }),
+    "README.md": buildProjectReadme({ projectName, frontend, backend, database, ai, ports }),
   };
 
   const context = {
@@ -369,6 +417,7 @@ export function generateStackFiles(rawConfig) {
     backend: backend.id,
     database: database.id,
     ai: ai.id,
+    ports,
   };
 
   if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
