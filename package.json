@@ -1,0 +1,17 @@
+{
+  "name": "devstack-box",
+  "version": "1.0.0",
+  "description": "Modular Docker & DevContainer stack generator for Frontend, Backend, Database, and AI environments",
+  "type": "module",
+  "bin": {
+    "devstack": "./bin/devstack.js"
+  },
+  "scripts": {
+    "start": "node ./bin/devstack.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

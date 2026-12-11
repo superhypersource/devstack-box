@@ -1,0 +1,207 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { generateStackFiles } from "./generators.js";
+
+async function readIfExists(filePath) {
+  try {
+    return await fs.readFile(filePath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+async function exists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detectFromPackageJson(pkgText) {
+  const detected = { frontend: null, backend: null, database: null, ai: null, signals: [] };
+  if (!pkgText) return detected;
+
+  try {
+    const pkg = JSON.parse(pkgText);
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const names = Object.keys(deps);
+
+    if (names.includes("next")) {
+      detected.frontend = "nextjs";
+      detected.signals.push("package.json: next");
+    } else if (names.some((d) => d.includes("tailwind"))) {
+      detected.frontend = "tailwind";
+      detected.signals.push("package.json: tailwindcss");
+    } else if (names.includes("bootstrap")) {
+      detected.frontend = "bootstrap";
+      detected.signals.push("package.json: bootstrap");
+    }
+
+    if (names.includes("express") || names.includes("fastify") || names.includes("hono")) {
+      detected.backend = "express";
+      detected.signals.push("package.json: Node HTTP framework");
+    }
+
+    if (names.includes("pg") || names.includes("prisma")) {
+      detected.database = "postgres";
+      detected.signals.push("package.json: PostgreSQL driver");
+    } else if (names.includes("mongoose") || names.includes("mongodb")) {
+      detected.database = "mongodb";
+      detected.signals.push("package.json: MongoDB driver");
+    } else if (names.includes("redis") || names.includes("ioredis")) {
+      detected.database = "redis";
+      detected.signals.push("package.json: Redis client");
+    }
+
+    if (names.some((d) => d.includes("langchain") || d.includes("openai") || d.includes("google/genai"))) {
+      detected.ai = "langchain-api";
+      detected.signals.push("package.json: AI/LLM SDK");
+    }
+  } catch {
+    detected.signals.push("package.json: unreadable JSON");
+  }
+  return detected;
+}
+
+function detectFromPython(reqText) {
+  const detected = { backend: null, database: null, ai: null, signals: [] };
+  if (!reqText) return detected;
+
+  const lower = reqText.toLowerCase();
+  if (lower.includes("fastapi") || lower.includes("uvicorn") || lower.includes("django") || lower.includes("flask")) {
+    detected.backend = "fastapi";
+    detected.signals.push("requirements.txt: Python web framework");
+  }
+  if (lower.includes("psycopg") || lower.includes("sqlalchemy")) {
+    detected.database = "postgres";
+    detected.signals.push("requirements.txt: SQL/Postgres");
+  } else if (lower.includes("pymongo")) {
+    detected.database = "mongodb";
+    detected.signals.push("requirements.txt: MongoDB");
+  } else if (lower.includes("redis")) {
+    detected.database = "redis";
+    detected.signals.push("requirements.txt: Redis");
+  }
+
+  if (lower.includes("chromadb")) {
+    detected.ai = "chromadb";
+    detected.signals.push("requirements.txt: ChromaDB");
+  } else if (lower.includes("ollama")) {
+    detected.ai = "ollama";
+    detected.signals.push("requirements.txt: Ollama");
+  } else if (lower.includes("langchain") || lower.includes("openai") || lower.includes("google-genai")) {
+    detected.ai = "langchain-api";
+    detected.signals.push("requirements.txt: AI SDK");
+  }
+  return detected;
+}
+
+function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose, hasDevContainer }) {
+  const suggestions = [];
+
+  if (!hasDockerCompose) {
+    suggestions.push("Add docker-compose.yml to run all detected services with one command.");
+  }
+  if (!hasDevContainer) {
+    suggestions.push("Add .devcontainer/devcontainer.json for instant VS Code / Codespaces setup.");
+  }
+  if (backend !== "none" && frontend === "none") {
+    suggestions.push("Add a Tailwind or Next.js Admin Dashboard to manage your backend API visually.");
+  }
+  if (frontend !== "none" && backend === "none") {
+    suggestions.push("Attach a FastAPI or Express backend to persist data and serve APIs.");
+  }
+  if (database === "none" && backend !== "none") {
+    suggestions.push("Attach PostgreSQL or Redis for persistent storage or caching.");
+  }
+  if (ai === "none") {
+    suggestions.push("Attach Ollama (Local LLM) or ChromaDB to add private AI chat / RAG capabilities.");
+  }
+
+  return suggestions;
+}
+
+/**
+ * Scan a local repository folder, detect its stack, suggest missing capabilities,
+ * and generate missing container bundle files.
+ */
+export async function scanRepository(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const stat = await fs.stat(resolved).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    throw new Error(`Directory not found: "${resolved}"`);
+  }
+
+  const rootPkg = await readIfExists(path.join(resolved, "package.json"));
+  const frontendPkg = await readIfExists(path.join(resolved, "frontend/package.json"));
+  const backendPkg = await readIfExists(path.join(resolved, "backend/package.json"));
+  const rootReq = await readIfExists(path.join(resolved, "requirements.txt"));
+  const backendReq = await readIfExists(path.join(resolved, "backend/requirements.txt"));
+  const goMod = (await readIfExists(path.join(resolved, "go.mod"))) || (await readIfExists(path.join(resolved, "backend/go.mod")));
+  const indexHtml = (await readIfExists(path.join(resolved, "index.html"))) || (await readIfExists(path.join(resolved, "frontend/index.html")));
+
+  const pkgSignals = [rootPkg, frontendPkg, backendPkg].map(detectFromPackageJson);
+  const pySignals = [rootReq, backendReq].map(detectFromPython);
+
+  let frontend = pkgSignals.find((s) => s.frontend)?.frontend || "none";
+  if (frontend === "none" && indexHtml) {
+    frontend = indexHtml.includes("bootstrap") ? "bootstrap" : indexHtml.includes("tailwind") ? "tailwind" : "bootstrap";
+  }
+
+  let backend =
+    pkgSignals.find((s) => s.backend)?.backend ||
+    pySignals.find((s) => s.backend)?.backend ||
+    "none";
+  if (backend === "none" && goMod) {
+    backend = "gin";
+  }
+
+  const database =
+    pkgSignals.find((s) => s.database)?.database ||
+    pySignals.find((s) => s.database)?.database ||
+    "none";
+
+  const ai =
+    pkgSignals.find((s) => s.ai)?.ai ||
+    pySignals.find((s) => s.ai)?.ai ||
+    "none";
+
+  const signals = [
+    ...pkgSignals.flatMap((s) => s.signals),
+    ...pySignals.flatMap((s) => s.signals),
+  ];
+  if (goMod) signals.push("go.mod: Go backend detected");
+  if (indexHtml && signals.length === 0) signals.push("index.html: Static web frontend detected");
+
+  const hasDockerCompose = await exists(path.join(resolved, "docker-compose.yml"));
+  const hasDevContainer = await exists(path.join(resolved, ".devcontainer/devcontainer.json"));
+
+  const projectName = path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
+
+  const effectiveStack = {
+    projectName,
+    frontend: frontend === "none" && backend === "none" && database === "none" && ai === "none" ? "bootstrap" : frontend,
+    backend,
+    database,
+    ai,
+  };
+
+  const generatedFiles = generateStackFiles(effectiveStack);
+  const possibilities = buildPossibilities({
+    ...effectiveStack,
+    hasDockerCompose,
+    hasDevContainer,
+  });
+
+  return {
+    path: resolved,
+    detected: effectiveStack,
+    signals,
+    existing: { hasDockerCompose, hasDevContainer },
+    possibilities,
+    generatedFiles,
+  };
+}

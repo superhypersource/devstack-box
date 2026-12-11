@@ -1,0 +1,280 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import readline from "node:readline/promises";
+import { stdin as input, stdout as output } from "node:process";
+import { PRESETS, STACK_OPTIONS } from "./catalog.js";
+import { generateStackFiles } from "./generators.js";
+import { planStackFromIdea } from "./planner.js";
+import { scanRepository } from "./scanner.js";
+import { startStudioServer } from "./studio.js";
+
+const HELP_TEXT = `
+devstack-box — Modular Docker & DevContainer Stack Generator
+
+Usage:
+  devstack                                  Run interactive setup wizard
+  devstack --ui [--port 4173]               Launch Browser Studio UI
+  devstack --scan <dir> [--write]           Scan repo & suggest/bundle containers
+  devstack --idea "<description>"           Auto-pick stack from your app idea
+  devstack --preset <name> [--name <app>]   Generate from a curated preset
+  devstack --frontend <id> --backend <id>   Build a custom container stack
+  devstack --list                           Show all presets & stack options
+  devstack --help                           Show this help message
+
+Options:
+  --ui                  Start local Browser Studio web interface
+  --port <num>          Port for Browser Studio UI (default: 4173)
+  --scan <dir>          Scan existing repository folder and detect stack
+  --write               Write missing Docker/DevContainer files during --scan
+  --idea "<text>"       Describe your project (English/Hinglish) to auto-select stack
+  --name <project>      Project folder & name (default: my-devstack)
+  --out <dir>           Parent output directory (default: current directory)
+  --preset <name>       Use preset (${Object.keys(PRESETS).join(", ")})
+  --frontend <id>       ${STACK_OPTIONS.frontend.map((o) => o.id).join(" | ")}
+  --backend <id>        ${STACK_OPTIONS.backend.map((o) => o.id).join(" | ")}
+  --db <id>             ${STACK_OPTIONS.database.map((o) => o.id).join(" | ")}
+  --ai <id>             ${STACK_OPTIONS.ai.map((o) => o.id).join(" | ")}
+  --force               Overwrite files in an existing non-empty directory
+`;
+
+export function parseArgs(argv) {
+  const args = { force: false, list: false, help: false, ui: false, write: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--help" || token === "-h") {
+      args.help = true;
+    } else if (token === "--list" || token === "-l") {
+      args.list = true;
+    } else if (token === "--force" || token === "-f") {
+      args.force = true;
+    } else if (token === "--ui") {
+      args.ui = true;
+    } else if (token === "--write") {
+      args.write = true;
+    } else if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error(`Missing value for flag ${token}`);
+      }
+      args[key] = value;
+      i += 1;
+    } else {
+      throw new Error(`Unexpected argument: ${token}`);
+    }
+  }
+  return args;
+}
+
+function formatCatalog() {
+  const lines = ["\n=== Curated Presets ==="];
+  for (const [key, preset] of Object.entries(PRESETS)) {
+    lines.push(`  - ${key.padEnd(18)} ${preset.label}`);
+  }
+  for (const [category, options] of Object.entries(STACK_OPTIONS)) {
+    lines.push(`\n=== ${category.toUpperCase()} ===`);
+    for (const opt of options) {
+      lines.push(`  - ${opt.id.padEnd(16)} ${opt.label} (${opt.description})`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function promptChoice(rl, title, options) {
+  console.log(`\n${title}`);
+  options.forEach((opt, idx) => {
+    console.log(`  ${idx + 1}. ${opt.label} — ${opt.description}`);
+  });
+
+  while (true) {
+    const answer = (await rl.question(`Choose [1-${options.length}] (default 1): `)).trim();
+    if (answer === "") return options[0].id;
+    const num = Number(answer);
+    if (Number.isInteger(num) && num >= 1 && num <= options.length) {
+      return options[num - 1].id;
+    }
+    console.log(`Please enter a number between 1 and ${options.length}.`);
+  }
+}
+
+async function runInteractiveWizard(baseArgs) {
+  const rl = readline.createInterface({ input, output });
+  try {
+    console.log("\nDevStack Box — Apna Container Environment Chunein\n");
+
+    const nameInput = (
+      await rl.question(`Project name (${baseArgs.name || "my-devstack"}): `)
+    ).trim();
+    const projectName = nameInput || baseArgs.name || "my-devstack";
+
+    const presetKeys = Object.keys(PRESETS);
+    console.log("\nSetup Mode:");
+    console.log("  1. Custom Stack (Frontend + Backend + DB + AI khud chunein)");
+    console.log("  2. Idea Mode (Apna idea likhein, tool khud stack chunega)");
+    presetKeys.forEach((key, idx) => {
+      console.log(`  ${idx + 3}. Preset: ${PRESETS[key].label}`);
+    });
+
+    const modeRaw = (await rl.question(`Choose [1-${presetKeys.length + 2}] (default 1): `)).trim();
+    const modeIdx = modeRaw === "" ? 1 : Number(modeRaw);
+
+    if (modeIdx === 2) {
+      const ideaText = (await rl.question("Describe your app idea: ")).trim();
+      const plan = planStackFromIdea(ideaText, nameInput || baseArgs.name);
+      console.log("\nPlanned Stack:");
+      plan.rationale.forEach((r) => console.log(`  * ${r}`));
+      return plan;
+    }
+
+    if (Number.isInteger(modeIdx) && modeIdx >= 3 && modeIdx <= presetKeys.length + 2) {
+      const preset = PRESETS[presetKeys[modeIdx - 3]];
+      return {
+        projectName,
+        frontend: preset.frontend,
+        backend: preset.backend,
+        database: preset.database,
+        ai: preset.ai,
+      };
+    }
+
+    const frontend = await promptChoice(rl, "1) Frontend Framework:", STACK_OPTIONS.frontend);
+    const backend = await promptChoice(rl, "2) Backend Framework:", STACK_OPTIONS.backend);
+    const database = await promptChoice(rl, "3) Database / Cache:", STACK_OPTIONS.database);
+    const ai = await promptChoice(rl, "4) AI / Vector Layer:", STACK_OPTIONS.ai);
+
+    return { projectName, frontend, backend, database, ai };
+  } finally {
+    rl.close();
+  }
+}
+
+async function writeGeneratedFiles(targetDir, files, force) {
+  try {
+    const existing = await fs.readdir(targetDir);
+    if (existing.length > 0 && !force) {
+      throw new Error(
+        `Target directory "${targetDir}" is not empty. Pass --force to overwrite.`
+      );
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+
+  const written = [];
+  for (const [relPath, content] of Object.entries(files)) {
+    const fullPath = path.join(targetDir, relPath);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    await fs.writeFile(fullPath, content, "utf8");
+    written.push(relPath);
+  }
+  return written;
+}
+
+export async function runCli(argv) {
+  const args = parseArgs(argv);
+
+  if (args.help) {
+    console.log(HELP_TEXT);
+    return;
+  }
+
+  if (args.list) {
+    console.log(formatCatalog());
+    return;
+  }
+
+  if (args.ui) {
+    const port = args.port ? Number(args.port) : 4173;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid port "${args.port}"`);
+    }
+    await startStudioServer({ port, outDir: args.out || process.cwd() });
+    return;
+  }
+
+  if (args.scan) {
+    const result = await scanRepository(args.scan);
+    console.log(`\nScanned: ${result.path}`);
+    console.log("Detected Stack:", JSON.stringify(result.detected));
+    if (result.signals.length > 0) {
+      console.log("Signals:");
+      result.signals.forEach((s) => console.log(`  - ${s}`));
+    }
+    console.log("\nPossibility Engine Suggestions:");
+    result.possibilities.forEach((p) => console.log(`  * ${p}`));
+
+    if (args.write) {
+      const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
+      for (const rel of targetFiles) {
+        if (result.generatedFiles[rel]) {
+          const full = path.join(result.path, rel);
+          await fs.mkdir(path.dirname(full), { recursive: true });
+          await fs.writeFile(full, result.generatedFiles[rel], "utf8");
+          console.log(`  Wrote: ${rel}`);
+        }
+      }
+    } else {
+      console.log("\nRun with --write to write docker-compose.yml and .devcontainer into the repo.");
+    }
+    return;
+  }
+
+  let selection;
+  const hasStackFlags = Boolean(
+    args.idea || args.preset || args.frontend || args.backend || args.db || args.ai
+  );
+
+  if (args.idea) {
+    const plan = planStackFromIdea(args.idea, args.name);
+    console.log("\nPlanned Stack from Idea:");
+    for (const reason of plan.rationale) {
+      console.log(`  * ${reason}`);
+    }
+    selection = {
+      projectName: plan.projectName,
+      frontend: args.frontend || plan.frontend,
+      backend: args.backend || plan.backend,
+      database: args.db || plan.database,
+      ai: args.ai || plan.ai,
+    };
+  } else if (args.preset) {
+    const preset = PRESETS[args.preset];
+    if (!preset) {
+      throw new Error(
+        `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`
+      );
+    }
+    selection = {
+      projectName: args.name || args.preset,
+      frontend: args.frontend || preset.frontend,
+      backend: args.backend || preset.backend,
+      database: args.db || preset.database,
+      ai: args.ai || preset.ai,
+    };
+  } else if (hasStackFlags) {
+    selection = {
+      projectName: args.name || "my-devstack",
+      frontend: args.frontend || "none",
+      backend: args.backend || "none",
+      database: args.db || "none",
+      ai: args.ai || "none",
+    };
+  } else {
+    selection = await runInteractiveWizard(args);
+  }
+
+  const outBase = path.resolve(args.out || process.cwd());
+  const targetDir = path.join(outBase, selection.projectName);
+  const files = generateStackFiles(selection);
+  const written = await writeGeneratedFiles(targetDir, files, args.force);
+
+  console.log(`\nCreated "${selection.projectName}" at ${targetDir}`);
+  console.log(`Generated ${written.length} files:`);
+  for (const file of written) {
+    console.log(`  - ${file}`);
+  }
+  console.log("\nNext steps:");
+  console.log(`  cd ${selection.projectName}`);
+  console.log("  cp .env.example .env");
+  console.log("  docker compose up --build\n");
+}

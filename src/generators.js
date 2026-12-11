@@ -1,0 +1,365 @@
+import { findOption } from "./catalog.js";
+import { AI_TEMPLATES, BACKEND_TEMPLATES, FRONTEND_TEMPLATES } from "./templates.js";
+
+const DB_COMPOSE_BUILDERS = {
+  postgres: () => ({
+    lines: [
+      "  postgres:",
+      "    image: postgres:16-alpine",
+      "    restart: unless-stopped",
+      "    environment:",
+      "      POSTGRES_USER: ${POSTGRES_USER:-devuser}",
+      "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpass}",
+      "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
+      "    ports:",
+      '      - "5432:5432"',
+      "    volumes:",
+      "      - postgres_data:/var/lib/postgresql/data",
+      "    healthcheck:",
+      '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-devuser}"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: "  postgres_data:",
+    envLines: [
+      "POSTGRES_USER=devuser",
+      "POSTGRES_PASSWORD=devpass",
+      "POSTGRES_DB=appdb",
+      "DATABASE_URL=postgresql://devuser:devpass@postgres:5432/appdb",
+    ],
+  }),
+
+  mongodb: () => ({
+    lines: [
+      "  mongodb:",
+      "    image: mongo:7",
+      "    restart: unless-stopped",
+      "    ports:",
+      '      - "27017:27017"',
+      "    volumes:",
+      "      - mongo_data:/data/db",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: "  mongo_data:",
+    envLines: ["MONGO_URI=mongodb://mongodb:27017/appdb"],
+  }),
+
+  redis: () => ({
+    lines: [
+      "  redis:",
+      "    image: redis:7-alpine",
+      "    restart: unless-stopped",
+      "    ports:",
+      '      - "6379:6379"',
+      "    volumes:",
+      "      - redis_data:/data",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: "  redis_data:",
+    envLines: ["REDIS_URL=redis://redis:6379"],
+  }),
+};
+
+const AI_COMPOSE_BUILDERS = {
+  ollama: () => ({
+    lines: [
+      "  ollama:",
+      "    image: ollama/ollama:latest",
+      "    restart: unless-stopped",
+      "    ports:",
+      '      - "11434:11434"',
+      "    volumes:",
+      "      - ollama_data:/root/.ollama",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: "  ollama_data:",
+    envLines: [
+      "OLLAMA_BASE_URL=http://ollama:11434",
+      "OLLAMA_MODEL=llama3.2:1b",
+    ],
+  }),
+
+  chromadb: () => ({
+    lines: [
+      "  chromadb:",
+      "    image: chromadb/chroma:latest",
+      "    restart: unless-stopped",
+      "    ports:",
+      '      - "8001:8000"',
+      "    volumes:",
+      "      - chroma_data:/chroma/chroma",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: "  chroma_data:",
+    envLines: ["CHROMA_URL=http://chromadb:8000"],
+  }),
+
+  "langchain-api": () => ({
+    lines: [
+      "  ai-service:",
+      "    build: ./ai-service",
+      "    restart: unless-stopped",
+      "    ports:",
+      '      - "8100:8100"',
+      "    env_file:",
+      "      - .env",
+      "    volumes:",
+      "      - ./ai-service:/app",
+      "    networks:",
+      "      - devstack-net",
+    ],
+    volume: null,
+    envLines: [
+      "AI_PROVIDER=gemini",
+      "GEMINI_API_KEY=your-gemini-api-key",
+      "OPENAI_API_KEY=your-openai-api-key",
+    ],
+  }),
+};
+
+function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
+  const lines = [
+    `  ${name}:`,
+    `    build: ./${buildDir}`,
+    "    restart: unless-stopped",
+    "    ports:",
+    `      - "${meta.port}:${meta.containerPort}"`,
+    "    volumes:",
+    `      - ./${buildDir}:/app`,
+  ];
+
+  if (meta.id === "bootstrap") {
+    // Nginx serves static files instead of /app
+    lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
+  }
+
+  if (envVars.length > 0) {
+    lines.push("    environment:");
+    for (const entry of envVars) {
+      lines.push(`      ${entry}`);
+    }
+  }
+
+  if (dependsOn.length > 0) {
+    lines.push("    depends_on:");
+    for (const dep of dependsOn) {
+      lines.push(`      - ${dep}`);
+    }
+  }
+
+  lines.push("    networks:", "      - devstack-net");
+  return lines;
+}
+
+function buildDockerCompose({ frontend, backend, database, ai }) {
+  const serviceBlocks = [];
+  const volumes = [];
+  const envLines = [];
+
+  if (database.id !== "none") {
+    const dbSpec = DB_COMPOSE_BUILDERS[database.id]();
+    serviceBlocks.push(dbSpec.lines.join("\n"));
+    if (dbSpec.volume) volumes.push(dbSpec.volume);
+    envLines.push(...dbSpec.envLines);
+  }
+
+  if (ai.id !== "none") {
+    const aiSpec = AI_COMPOSE_BUILDERS[ai.id]();
+    serviceBlocks.push(aiSpec.lines.join("\n"));
+    if (aiSpec.volume) volumes.push(aiSpec.volume);
+    envLines.push(...aiSpec.envLines);
+  }
+
+  const backendDeps = [];
+  if (database.id !== "none") backendDeps.push(database.id);
+  if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
+
+  const backendEnv = [];
+  if (ai.id === "ollama") {
+    backendEnv.push(
+      "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
+      "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}"
+    );
+  } else if (ai.id === "chromadb") {
+    backendEnv.push("CHROMA_URL: ${CHROMA_URL:-http://chromadb:8000}");
+  }
+
+  if (backend.id !== "none") {
+    serviceBlocks.unshift(
+      buildComposeService("backend", "backend", backend, backendDeps, backendEnv).join("\n")
+    );
+    envLines.unshift(`PORT=${backend.containerPort}`);
+  }
+
+  const frontendDeps = backend.id !== "none" ? ["backend"] : [];
+  if (frontend.id !== "none") {
+    serviceBlocks.unshift(
+      buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n")
+    );
+  }
+
+  const composeSections = [
+    "services:",
+    serviceBlocks.length > 0
+      ? serviceBlocks.join("\n\n")
+      : "  # Add your custom services here\n  workspace:\n    image: alpine:latest\n    command: sleep infinity\n    networks:\n      - devstack-net",
+    "",
+    "networks:",
+    "  devstack-net:",
+    "    driver: bridge",
+  ];
+
+  if (volumes.length > 0) {
+    composeSections.push("", "volumes:", ...volumes);
+  }
+
+  return {
+    composeYaml: composeSections.join("\n") + "\n",
+    envExample: (envLines.length > 0 ? envLines : ["# Add environment variables here"]).join("\n") + "\n",
+  };
+}
+
+function buildDevContainer({ projectName, frontend, backend, database, ai }) {
+  const extensions = new Set([
+    ...frontend.extensions,
+    ...backend.extensions,
+    ...database.extensions,
+    ...ai.extensions,
+    "ms-azuretools.vscode-docker",
+  ]);
+
+  const primaryService =
+    backend.id !== "none"
+      ? "backend"
+      : frontend.id !== "none"
+        ? "frontend"
+        : ai.id === "langchain-api"
+          ? "ai-service"
+          : database.id !== "none"
+            ? database.id
+            : "workspace";
+
+  const forwardPorts = [frontend.port, backend.port, database.port, ai.port].filter(Boolean);
+
+  const devcontainer = {
+    name: `${projectName} DevStack`,
+    dockerComposeFile: "../docker-compose.yml",
+    service: primaryService,
+    workspaceFolder: "/app",
+    forwardPorts,
+    customizations: {
+      vscode: {
+        extensions: [...extensions],
+      },
+    },
+  };
+
+  return JSON.stringify(devcontainer, null, 2) + "\n";
+}
+
+function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
+  const rows = [
+    ["Frontend", frontend.label, frontend.port ? `http://localhost:${frontend.port}` : "—"],
+    ["Backend", backend.label, backend.port ? `http://localhost:${backend.port}/health` : "—"],
+    ["Database", database.label, database.port ? `localhost:${database.port}` : "—"],
+    ["AI Layer", ai.label, ai.port ? `http://localhost:${ai.port}` : "—"],
+  ]
+    .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
+    .join("\n");
+
+  return `# ${projectName}
+
+Generated by **devstack-box** — modular Docker & DevContainer environment.
+
+## Selected Stack
+
+| Layer | Choice | Endpoint |
+| --- | --- | --- |
+${rows}
+
+## Quick Start
+
+1. Copy environment variables:
+   \`\`\`bash
+   cp .env.example .env
+   \`\`\`
+2. Start all containers:
+   \`\`\`bash
+   docker compose up --build
+   \`\`\`
+3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
+`;
+}
+
+/**
+ * Generate a complete, ready-to-run project file map for the chosen stack.
+ */
+export function generateStackFiles(rawConfig) {
+  const projectName = (rawConfig.projectName || "my-devstack").trim();
+  if (!/^[a-zA-Z0-9_-]+$/.test(projectName)) {
+    throw new Error(
+      `Invalid project name "${projectName}". Use only letters, numbers, hyphens, and underscores.`
+    );
+  }
+
+  const frontend = findOption("frontend", rawConfig.frontend || "none");
+  const backend = findOption("backend", rawConfig.backend || "none");
+  const database = findOption("database", rawConfig.database || "none");
+  const ai = findOption("ai", rawConfig.ai || "none");
+
+  if (
+    frontend.id === "none" &&
+    backend.id === "none" &&
+    database.id === "none" &&
+    ai.id === "none"
+  ) {
+    throw new Error("Select at least one component (frontend, backend, database, or ai).");
+  }
+
+  const { composeYaml, envExample } = buildDockerCompose({
+    frontend,
+    backend,
+    database,
+    ai,
+  });
+
+  const files = {
+    "docker-compose.yml": composeYaml,
+    ".devcontainer/devcontainer.json": buildDevContainer({
+      projectName,
+      frontend,
+      backend,
+      database,
+      ai,
+    }),
+    ".env.example": envExample,
+    ".gitignore": "node_modules/\n.venv/\n__pycache__/\n.env\n.next/\ndist/\n",
+    "README.md": buildProjectReadme({ projectName, frontend, backend, database, ai }),
+  };
+
+  const context = {
+    frontend: frontend.id,
+    backend: backend.id,
+    database: database.id,
+    ai: ai.id,
+  };
+
+  if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
+    Object.assign(files, FRONTEND_TEMPLATES[frontend.id](projectName, context));
+  }
+  if (backend.id !== "none" && BACKEND_TEMPLATES[backend.id]) {
+    Object.assign(files, BACKEND_TEMPLATES[backend.id](projectName, context));
+  }
+  if (ai.id !== "none" && AI_TEMPLATES[ai.id]) {
+    Object.assign(files, AI_TEMPLATES[ai.id](projectName, context));
+  }
+
+  return files;
+}
