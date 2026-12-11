@@ -241,6 +241,9 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
       throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
     }
     await fs.writeFile(fullPath, content, "utf8");
+    if (relPath.endsWith(".sh")) {
+      await fs.chmod(fullPath, 0o755);
+    }
   }
   return realTargetDir;
 }

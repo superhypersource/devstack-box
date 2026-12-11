@@ -179,6 +179,9 @@ async function writeGeneratedFiles(targetDir, files, force) {
     const fullPath = path.join(targetDir, relPath);
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, content, "utf8");
+    if (relPath.endsWith(".sh")) {
+      await fs.chmod(fullPath, 0o755);
+    }
     written.push(relPath);
   }
   return written;
@@ -228,12 +231,21 @@ export async function runCli(argv) {
         const written = await writeGeneratedFiles(dest, result.generatedFiles, args.force);
         console.log(`\nWrote ${written.length} container files to ${dest}`);
       } else {
-        const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
+        const targetFiles = [
+          "docker-compose.yml",
+          ".devcontainer/devcontainer.json",
+          ".env.example",
+          "db/migrate.sh",
+          "db/migrations/001_initial.sql",
+        ];
         for (const rel of targetFiles) {
           if (result.generatedFiles[rel]) {
             const full = path.join(result.path, rel);
             await fs.mkdir(path.dirname(full), { recursive: true });
             await fs.writeFile(full, result.generatedFiles[rel], "utf8");
+            if (rel.endsWith(".sh")) {
+              await fs.chmod(full, 0o755);
+            }
             console.log(`  Wrote: ${rel}`);
           }
         }

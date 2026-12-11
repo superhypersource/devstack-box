@@ -22,6 +22,8 @@ const DB_COMPOSE_BUILDERS = {
         '      - "127.0.0.1:5432:5432"',
         "    volumes:",
         "      - postgres_data:/var/lib/postgresql/data",
+        "      - ./db/migrations:/db/migrations:ro",
+        "      - ./db/migrate.sh:/db/migrate.sh:ro",
         "    healthcheck:",
         '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
         "      interval: 10s",
@@ -289,6 +291,83 @@ function buildDevContainer({ projectName, frontend, backend, database, ai }) {
   return JSON.stringify(devcontainer, null, 2) + "\n";
 }
 
+function buildPostgresMigrationRunner() {
+  return `#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+MIGRATIONS_DIR="\${MIGRATIONS_DIR:-\$SCRIPT_DIR/migrations}"
+
+if [ ! -d "$MIGRATIONS_DIR" ]; then
+  echo "Migrations directory not found: $MIGRATIONS_DIR" >&2
+  exit 1
+fi
+
+if [ -z "\${DATABASE_URL:-}" ]; then
+  PGUSER="\${PGUSER:-\${POSTGRES_USER:-appuser}}"
+  PGDATABASE="\${PGDATABASE:-\${POSTGRES_DB:-appdb}}"
+  if [ -z "\${PGPASSWORD:-}" ] && [ -n "\${POSTGRES_PASSWORD:-}" ]; then
+    PGPASSWORD="$POSTGRES_PASSWORD"
+    export PGPASSWORD
+  fi
+  export PGUSER PGDATABASE
+fi
+
+run_psql() {
+  if [ -n "\${DATABASE_URL:-}" ]; then
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "$@"
+  else
+    psql -v ON_ERROR_STOP=1 "$@"
+  fi
+}
+
+run_psql -q <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+SQL
+
+files="$(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)"
+
+if [ -z "$files" ]; then
+  echo "No SQL migration files found in $MIGRATIONS_DIR."
+  exit 0
+fi
+
+printf '%s\\n' "$files" | while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  version="$(basename "$file")"
+
+  applied="$(run_psql -v version="$version" -Atq <<'SQL'
+SELECT 1 FROM schema_migrations WHERE version = :'version' LIMIT 1;
+SQL
+)"
+
+  if [ "$applied" = "1" ]; then
+    echo "Skipping already applied migration: $version"
+    continue
+  fi
+
+  echo "Applying migration: $version"
+  {
+    printf 'BEGIN;\\n'
+    cat "$file"
+    printf '\\nINSERT INTO schema_migrations (version) VALUES (:'"'"'version'"'"');\\nCOMMIT;\\n'
+  } | run_psql -v version="$version" -q
+  echo "Applied migration: $version"
+done
+`;
+}
+
+function buildStarterPostgresMigration() {
+  return `-- 001_initial.sql
+-- Add your initial PostgreSQL DDL statements below.
+-- Apply pending migrations with:
+--   docker compose exec postgres sh /db/migrate.sh
+`;
+}
+
 function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
   const rows = [
     ["Frontend", frontend.label, frontend.port ? `http://localhost:${frontend.port}` : "—"],
@@ -298,6 +377,23 @@ function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
   ]
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
+
+  const postgresMigrationsSection =
+    database.id === "postgres"
+      ? `
+## Database Migrations
+
+Numbered SQL migrations live in \`db/migrations/\` and are mounted into the \`postgres\` container alongside \`db/migrate.sh\`.
+
+Apply pending migrations against a new or existing \`postgres_data\` volume:
+
+\`\`\`bash
+docker compose exec postgres sh /db/migrate.sh
+\`\`\`
+
+To evolve the schema later without wiping \`postgres_data\`, add a new numbered file such as \`db/migrations/002_add_column.sql\` and re-run the command above. Applied versions are recorded in \`schema_migrations\`, and each migration runs inside a single transaction.
+`
+      : "";
 
   return `# ${projectName}
 
@@ -320,7 +416,7 @@ ${rows}
    docker compose up --build
    \`\`\`
 3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
-`;
+${postgresMigrationsSection}`;
 }
 
 /**
@@ -384,6 +480,11 @@ export function generateStackFiles(rawConfig) {
   }
   if (ai.id !== "none" && AI_TEMPLATES[ai.id]) {
     Object.assign(files, AI_TEMPLATES[ai.id](projectName, context));
+  }
+
+  if (database.id === "postgres") {
+    files["db/migrate.sh"] = buildPostgresMigrationRunner();
+    files["db/migrations/001_initial.sql"] = buildStarterPostgresMigration();
   }
 
   return files;
