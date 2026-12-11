@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -11,6 +12,13 @@ import { PRESETS } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
 import { parseArgs } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
+import {
+  checkComposeConfig,
+  checkPortAvailability,
+  extractComposePorts,
+  formatPreflightReport,
+  runPreflightChecks,
+} from "../src/preflight.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
@@ -837,13 +845,13 @@ test("docker-compose.yml binds DB and AI ports to 127.0.0.1, requires credential
     ai: "langchain-api",
   });
 
-  // Loopback port bindings
-  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:5432:5432"'));
-  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:11434:11434"'));
-  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:27017:27017"'));
-  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:8001:8000"'));
-  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:6379:6379"'));
-  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:8100:8100"'));
+  // Loopback port bindings with ${VAR:-default} interpolation
+  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:${POSTGRES_PORT:-5432}:5432"'));
+  assert.ok(pgOllama["docker-compose.yml"].includes('"127.0.0.1:${OLLAMA_PORT:-11434}:11434"'));
+  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:${MONGODB_PORT:-27017}:27017"'));
+  assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:${CHROMADB_PORT:-8001}:8000"'));
+  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:${REDIS_PORT:-6379}:6379"'));
+  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:${AI_SERVICE_PORT:-8100}:8100"'));
 
   // No hardcoded devpass defaults
   assert.equal(pgOllama["docker-compose.yml"].includes("devpass"), false);
@@ -1155,5 +1163,355 @@ test("generateStackFiles emits db/migrate.sh, db/migrations/, Compose mounts, an
     await execFileAsync("sh", ["-n", scriptPath]);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("preflight checks Docker, Compose, TCP port conflicts, and Compose config validation", async () => {
+  // 1. Live TCP port availability check against a real bound port
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const occupiedPort = blocker.address().port;
+
+  try {
+    const busy = await checkPortAvailability({
+      port: occupiedPort,
+      label: "backend",
+      envVar: "BACKEND_PORT",
+    });
+    assert.equal(busy.available, false);
+    assert.equal(busy.status, "in-use");
+    assert.match(busy.remediation, /BACKEND_PORT=/);
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+  }
+
+  const freed = await checkPortAvailability({
+    port: occupiedPort,
+    label: "backend",
+    envVar: "BACKEND_PORT",
+  });
+  assert.equal(freed.available, true);
+  assert.equal(freed.status, "available");
+
+  // 2. Passing preflight with injected execFn + checkPortFn
+  const passReport = await runPreflightChecks({
+    ports: [{ port: 3000, label: "frontend", envVar: "FRONTEND_PORT" }],
+    execFn: async (_cmd, args) => {
+      if (args[0] === "info") return { stdout: "27.3.1\n", stderr: "" };
+      if (args[0] === "compose" && args[1] === "version") return { stdout: "2.30.0\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+    checkPortFn: async (port) => ({ available: true, code: null, detail: `Port ${port} is available.` }),
+  });
+  assert.equal(passReport.ok, true);
+  assert.equal(passReport.docker.ok, true);
+  assert.equal(passReport.compose.ok, true);
+  assert.match(formatPreflightReport(passReport), /\[PASS\] Docker daemon/);
+  assert.match(formatPreflightReport(passReport), /\[PASS\] Docker Compose CLI/);
+
+  // 3. Failing Docker daemon & Compose CLI return actionable remediation
+  const failReport = await runPreflightChecks({
+    ports: [{ port: 8000, label: "backend", envVar: "BACKEND_PORT" }],
+    execFn: async () => {
+      const err = new Error("Cannot connect to the Docker daemon");
+      err.stderr = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+      throw err;
+    },
+    checkPortFn: async (port) => ({ available: false, code: "EADDRINUSE", detail: `Port ${port} is already in use.` }),
+  });
+  assert.equal(failReport.ok, false);
+  assert.equal(failReport.docker.ok, false);
+  assert.match(failReport.docker.remediation, /Start Docker/);
+  assert.equal(failReport.compose.ok, false);
+  assert.equal(failReport.ports[0].available, false);
+  const formattedFail = formatPreflightReport(failReport);
+  assert.match(formattedFail, /\[FAIL\] Docker daemon/);
+  assert.match(formattedFail, /Fix:/);
+
+  // 4. Compose config validation + missing .env hint + port extraction
+  const tmpProject = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-preflight-"));
+  try {
+    const files = generateStackFiles({
+      projectName: "doctor-app",
+      frontend: "tailwind",
+      backend: "fastapi",
+      database: "postgres",
+      ai: "ollama",
+      ports: { frontend: 3100, backend: 8101, database: 5532, ai: 11534 },
+    });
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(tmpProject, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, content, "utf8");
+    }
+
+    const extracted = extractComposePorts(files["docker-compose.yml"], { BACKEND_PORT: "8202" });
+    assert.deepEqual(
+      extracted.map((e) => [e.label, e.port, e.envVar]),
+      [
+        ["frontend", 3100, "FRONTEND_PORT"],
+        ["backend", 8202, "BACKEND_PORT"],
+        ["postgres", 5532, "POSTGRES_PORT"],
+        ["ollama", 11534, "OLLAMA_PORT"],
+      ]
+    );
+
+    const missingEnvCheck = await checkComposeConfig(tmpProject, {
+      execFn: async () => {
+        const err = new Error("missing env");
+        err.stderr = "required variable POSTGRES_PASSWORD is missing a value: Set POSTGRES_PASSWORD in .env";
+        throw err;
+      },
+    });
+    assert.equal(missingEnvCheck.ok, false);
+    assert.match(missingEnvCheck.remediation, /cp \.env\.example \.env/);
+
+    const okConfigCheck = await checkComposeConfig(tmpProject, {
+      execFn: async () => ({ stdout: "", stderr: "" }),
+    });
+    assert.equal(okConfigCheck.ok, true);
+    assert.equal(okConfigCheck.file, "docker-compose.yml");
+  } finally {
+    await fs.rm(tmpProject, { recursive: true, force: true });
+  }
+});
+
+test("docker-compose.yml emits ${VAR:-default} host ports and propagates port overrides everywhere", async () => {
+  // 1. Default generation emits ${VAR:-default} and matching .env.example entries
+  const defaultStack = generateStackFiles({
+    projectName: "default-ports",
+    frontend: "nextjs",
+    backend: "gin",
+    database: "postgres",
+    ai: "chromadb",
+  });
+  assert.match(defaultStack["docker-compose.yml"], /"\$\{FRONTEND_PORT:-3000\}:3000"/);
+  assert.match(defaultStack["docker-compose.yml"], /"\$\{BACKEND_PORT:-8080\}:8080"/);
+  assert.match(defaultStack["docker-compose.yml"], /"127\.0\.0\.1:\$\{POSTGRES_PORT:-5432\}:5432"/);
+  assert.match(defaultStack["docker-compose.yml"], /"127\.0\.0\.1:\$\{CHROMADB_PORT:-8001\}:8000"/);
+  assert.match(defaultStack[".env.example"], /^FRONTEND_PORT=3000$/m);
+  assert.match(defaultStack[".env.example"], /^BACKEND_PORT=8080$/m);
+  assert.match(defaultStack[".env.example"], /^POSTGRES_PORT=5432$/m);
+  assert.match(defaultStack[".env.example"], /^CHROMADB_PORT=8001$/m);
+
+  // 2. Overriding ports updates Compose, .env.example, devcontainer, README, and universal-ai frontend fetch URL
+  const overridden = generateStackFiles({
+    projectName: "parallel-ai",
+    ...PRESETS["universal-ai"],
+    ports: { frontend: 3001, backend: 8010, ai: 11435 },
+  });
+  assert.match(overridden["docker-compose.yml"], /"\$\{FRONTEND_PORT:-3001\}:5173"/);
+  assert.match(overridden["docker-compose.yml"], /"\$\{BACKEND_PORT:-8010\}:8000"/);
+  assert.match(overridden["docker-compose.yml"], /"127\.0\.0\.1:\$\{OLLAMA_PORT:-11435\}:11434"/);
+  assert.match(overridden[".env.example"], /^FRONTEND_PORT=3001$/m);
+  assert.match(overridden[".env.example"], /^BACKEND_PORT=8010$/m);
+  assert.match(overridden[".env.example"], /^OLLAMA_PORT=11435$/m);
+  assert.deepEqual(
+    JSON.parse(overridden[".devcontainer/devcontainer.json"]).forwardPorts,
+    [3001, 8010, 11435]
+  );
+  assert.match(overridden["README.md"], /http:\/\/localhost:3001/);
+  assert.match(overridden["README.md"], /http:\/\/localhost:8010\/health/);
+  assert.match(overridden["README.md"], /http:\/\/localhost:11435/);
+  assert.match(overridden["frontend/index.html"], /http:\/\/localhost:8010\/api\/chat/);
+  assert.equal(overridden["frontend/index.html"].includes("http://localhost:8000"), false);
+
+  // 3. Overriding ports in business packs updates frontend fetch URLs and CORS allowlist
+  const clinic = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "clinic-2",
+    ports: { frontend: 3010, backend: 8020, database: 5433, ai: 11436 },
+  });
+  assert.match(clinic["frontend/index.html"], /http:\/\/localhost:8020\/api\/appointments/);
+  assert.match(clinic["frontend/index.html"], /http:\/\/localhost:8020\/api\/receptionist/);
+  assert.equal(clinic["frontend/index.html"].includes("http://localhost:8000"), false);
+  assert.match(clinic["docker-compose.yml"], /"\$\{BACKEND_PORT:-8020\}:8000"/);
+  assert.deepEqual(
+    JSON.parse(clinic[".devcontainer/devcontainer.json"]).forwardPorts,
+    [3010, 8020, 5433, 11436]
+  );
+
+  const dukaan = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "dukaan-2",
+    ports: { frontend: 3020, backend: 5050, database: 5434 },
+  });
+  assert.match(dukaan["frontend/index.html"], /http:\/\/localhost:5050\/api\/products/);
+  assert.equal(dukaan["frontend/index.html"].includes("http://localhost:5000"), false);
+  assert.match(dukaan["backend/server.js"], /http:\/\/localhost:3020,http:\/\/localhost:5173/);
+
+  const coaching = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "coaching-2",
+    ports: { backend: 8030 },
+  });
+  assert.match(coaching["frontend/index.html"], /http:\/\/localhost:8030\/api\/doubt-solver/);
+  assert.equal(coaching["frontend/index.html"].includes("http://localhost:8000"), false);
+
+  // 4. Reject invalid port overrides
+  assert.throws(
+    () =>
+      generateStackFiles({
+        projectName: "bad-port",
+        frontend: "bootstrap",
+        ports: { frontend: 70000 },
+      }),
+    /Invalid frontend port/
+  );
+});
+
+test("CLI --doctor, port override flags, and --pack quick-start cp .env.example .env", async () => {
+  // parseArgs for --doctor and port flags
+  assert.equal(parseArgs(["--doctor"]).doctor, true);
+  assert.equal(parseArgs(["--doctor", "./my-app"]).doctor, "./my-app");
+  const parsedPorts = parseArgs([
+    "--doctor",
+    "--frontend-port",
+    "3001",
+    "--backend-port",
+    "8010",
+    "--db-port",
+    "5433",
+    "--ai-port",
+    "11435",
+  ]);
+  assert.equal(parsedPorts.doctor, true);
+  assert.equal(parsedPorts["frontend-port"], "3001");
+  assert.equal(parsedPorts["backend-port"], "8010");
+  assert.equal(parsedPorts["db-port"], "5433");
+  assert.equal(parsedPorts["ai-port"], "11435");
+
+  // Running CLI --doctor prints structured report regardless of whether Docker daemon is running
+  let doctorStdout = "";
+  try {
+    const res = await execFileAsync(process.execPath, [CLI_PATH, "--doctor"]);
+    doctorStdout = res.stdout;
+  } catch (err) {
+    doctorStdout = err.stdout || "";
+  }
+  assert.match(doctorStdout, /DevStack Preflight Doctor/);
+  assert.match(doctorStdout, /Docker daemon:/);
+  assert.match(doctorStdout, /Docker Compose CLI:/);
+  assert.match(doctorStdout, /Port Availability:/);
+
+  // Running CLI --pack clinic-box prints cp .env.example .env and supports port override flags
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-env-"));
+  try {
+    const packRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--pack",
+      "clinic-box",
+      "--backend-port",
+      "8099",
+      "--out",
+      tmpDir,
+    ]);
+    assert.match(packRes.stdout, /cp \.env\.example \.env/);
+    assert.match(packRes.stdout, /docker compose up --build/);
+
+    const html = await fs.readFile(path.join(tmpDir, "clinic-box/frontend/index.html"), "utf8");
+    assert.match(html, /http:\/\/localhost:8099\/api\/appointments/);
+    const envExample = await fs.readFile(path.join(tmpDir, "clinic-box/.env.example"), "utf8");
+    assert.match(envExample, /^BACKEND_PORT=8099$/m);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio /api/preflight returns structured status and /api/generate propagates port overrides", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-preflight-"));
+  let lastPreflightInput = null;
+  const server = createStudioServer(tmpOut, {
+    preflightFn: async (input) => {
+      lastPreflightInput = input;
+      return runPreflightChecks({
+        ...input,
+        execFn: async (_cmd, args) => {
+          if (args[0] === "info") return { stdout: "27.4.0\n", stderr: "" };
+          return { stdout: "2.31.0\n", stderr: "" };
+        },
+        checkPortFn: async (port) => ({
+          available: port !== 8000,
+          code: port === 8000 ? "EADDRINUSE" : null,
+          detail: port === 8000 ? "Port 8000 is already in use." : `Port ${port} is available.`,
+        }),
+      });
+    },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    assert.match(html, /Environment Preflight/);
+    assert.match(html, /Host Port Overrides/);
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // GET /api/preflight with explicit ports
+    const getRes = await fetch(`${baseUrl}/api/preflight?ports=3000,8000`);
+    assert.equal(getRes.status, 200);
+    const getReport = await getRes.json();
+    assert.equal(getReport.ok, false);
+    assert.equal(getReport.docker.ok, true);
+    assert.equal(getReport.compose.ok, true);
+    assert.equal(getReport.ports.length, 2);
+    assert.equal(getReport.ports[0].available, true);
+    assert.equal(getReport.ports[1].available, false);
+
+    // POST /api/preflight requires CSRF token
+    const unauthPost = await fetch(`${baseUrl}/api/preflight`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ ports: [3000] }),
+    });
+    assert.equal(unauthPost.status, 403);
+
+    // POST /api/preflight with stack + port overrides
+    const postRes = await fetch(`${baseUrl}/api/preflight`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        frontend: "tailwind",
+        backend: "fastapi",
+        database: "none",
+        ai: "ollama",
+        ports: { frontend: 3001, backend: 8010, ai: 11435 },
+      }),
+    });
+    assert.equal(postRes.status, 200);
+    const postReport = await postRes.json();
+    assert.equal(postReport.ok, true);
+    assert.deepEqual(
+      postReport.ports.map((p) => p.port),
+      [3001, 8010, 11435]
+    );
+    assert.equal(lastPreflightInput.selection.ports.backend, 8010);
+
+    // POST /api/generate with port overrides
+    const genRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "studio-ports",
+        frontend: "tailwind",
+        backend: "fastapi",
+        database: "none",
+        ai: "ollama",
+        ports: { frontend: 3005, backend: 8015, ai: 11439 },
+      }),
+    });
+    assert.equal(genRes.status, 200);
+    const genData = await genRes.json();
+    assert.match(genData.files["docker-compose.yml"], /"\$\{BACKEND_PORT:-8015\}:8000"/);
+    assert.match(genData.files["frontend/index.html"], /http:\/\/localhost:8015\/api\/chat/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });

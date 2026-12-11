@@ -69,6 +69,16 @@ export const DEVSTACK_MCP_TOOLS = [
           type: "string",
           enum: STACK_OPTIONS.ai.map((o) => o.id),
         },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
       },
       required: ["projectName"],
       additionalProperties: false,
@@ -89,6 +99,16 @@ export const DEVSTACK_MCP_TOOLS = [
         projectName: { type: "string" },
         brandName: { type: "string" },
         contact: { type: "string" },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
       },
       required: ["packId"],
       additionalProperties: false,

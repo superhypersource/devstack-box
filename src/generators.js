@@ -6,8 +6,39 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+function parsePortOverride(value, label) {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+  const num =
+    typeof value === "number"
+      ? value
+      : /^\d+$/.test(String(value).trim())
+        ? Number(String(value).trim())
+        : NaN;
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new Error(`Invalid ${label} port "${value}". Expected an integer between 1 and 65535.`);
+  }
+  return num;
+}
+
+export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts = {}) {
+  const overrides = rawPorts && typeof rawPorts === "object" ? rawPorts : {};
+  const frontendOverride = parsePortOverride(overrides.frontend, "frontend");
+  const backendOverride = parsePortOverride(overrides.backend, "backend");
+  const databaseOverride = parsePortOverride(overrides.database ?? overrides.db, "database");
+  const aiOverride = parsePortOverride(overrides.ai, "ai");
+
+  return {
+    frontend: frontend.id !== "none" ? frontendOverride ?? frontend.port : null,
+    backend: backend.id !== "none" ? backendOverride ?? backend.port : null,
+    database: database.id !== "none" ? databaseOverride ?? database.port : null,
+    ai: ai.id !== "none" ? aiOverride ?? ai.port : null,
+  };
+}
+
 const DB_COMPOSE_BUILDERS = {
-  postgres: () => {
+  postgres: (hostPort = 5432) => {
     const password = generateSecret();
     return {
       lines: [
@@ -19,7 +50,7 @@ const DB_COMPOSE_BUILDERS = {
         "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
         "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
         "    ports:",
-        '      - "127.0.0.1:5432:5432"',
+        `      - "127.0.0.1:\${POSTGRES_PORT:-${hostPort}}:5432"`,
         "    volumes:",
         "      - postgres_data:/var/lib/postgresql/data",
         "      - ./db/migrations:/db/migrations:ro",
@@ -34,6 +65,7 @@ const DB_COMPOSE_BUILDERS = {
       ],
       volume: "  postgres_data:",
       envLines: [
+        `POSTGRES_PORT=${hostPort}`,
         "POSTGRES_USER=appuser",
         `POSTGRES_PASSWORD=${password}`,
         "POSTGRES_DB=appdb",
@@ -42,7 +74,7 @@ const DB_COMPOSE_BUILDERS = {
     };
   },
 
-  mongodb: () => {
+  mongodb: (hostPort = 27017) => {
     const password = generateSecret();
     return {
       lines: [
@@ -53,7 +85,7 @@ const DB_COMPOSE_BUILDERS = {
         "      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
         "      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
         "    ports:",
-        '      - "127.0.0.1:27017:27017"',
+        `      - "127.0.0.1:\${MONGODB_PORT:-${hostPort}}:27017"`,
         "    volumes:",
         "      - mongo_data:/data/db",
         "    networks:",
@@ -61,6 +93,7 @@ const DB_COMPOSE_BUILDERS = {
       ],
       volume: "  mongo_data:",
       envLines: [
+        `MONGODB_PORT=${hostPort}`,
         "MONGO_INITDB_ROOT_USERNAME=appuser",
         `MONGO_INITDB_ROOT_PASSWORD=${password}`,
         `MONGO_URI=mongodb://appuser:${password}@mongodb:27017/appdb?authSource=admin`,
@@ -68,7 +101,7 @@ const DB_COMPOSE_BUILDERS = {
     };
   },
 
-  redis: () => {
+  redis: (hostPort = 6379) => {
     const password = generateSecret();
     return {
       lines: [
@@ -77,7 +110,7 @@ const DB_COMPOSE_BUILDERS = {
         "    restart: unless-stopped",
         '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
         "    ports:",
-        '      - "127.0.0.1:6379:6379"',
+        `      - "127.0.0.1:\${REDIS_PORT:-${hostPort}}:6379"`,
         "    volumes:",
         "      - redis_data:/data",
         "    networks:",
@@ -85,6 +118,7 @@ const DB_COMPOSE_BUILDERS = {
       ],
       volume: "  redis_data:",
       envLines: [
+        `REDIS_PORT=${hostPort}`,
         `REDIS_PASSWORD=${password}`,
         `REDIS_URL=redis://:${password}@redis:6379`,
       ],
@@ -93,13 +127,13 @@ const DB_COMPOSE_BUILDERS = {
 };
 
 const AI_COMPOSE_BUILDERS = {
-  ollama: () => ({
+  ollama: (hostPort = 11434) => ({
     lines: [
       "  ollama:",
       "    image: ollama/ollama:0.5.7",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "127.0.0.1:11434:11434"',
+      `      - "127.0.0.1:\${OLLAMA_PORT:-${hostPort}}:11434"`,
       "    volumes:",
       "      - ollama_data:/root/.ollama",
       "    networks:",
@@ -107,34 +141,35 @@ const AI_COMPOSE_BUILDERS = {
     ],
     volume: "  ollama_data:",
     envLines: [
+      `OLLAMA_PORT=${hostPort}`,
       "OLLAMA_BASE_URL=http://ollama:11434",
       "OLLAMA_MODEL=llama3.2:1b",
     ],
   }),
 
-  chromadb: () => ({
+  chromadb: (hostPort = 8001) => ({
     lines: [
       "  chromadb:",
       "    image: chromadb/chroma:0.6.3",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "127.0.0.1:8001:8000"',
+      `      - "127.0.0.1:\${CHROMADB_PORT:-${hostPort}}:8000"`,
       "    volumes:",
       "      - chroma_data:/chroma/chroma",
       "    networks:",
       "      - devstack-net",
     ],
     volume: "  chroma_data:",
-    envLines: ["CHROMA_URL=http://chromadb:8000"],
+    envLines: [`CHROMADB_PORT=${hostPort}`, "CHROMA_URL=http://chromadb:8000"],
   }),
 
-  "langchain-api": () => ({
+  "langchain-api": (hostPort = 8100) => ({
     lines: [
       "  ai-service:",
       "    build: ./ai-service",
       "    restart: unless-stopped",
       "    ports:",
-      '      - "127.0.0.1:8100:8100"',
+      `      - "127.0.0.1:\${AI_SERVICE_PORT:-${hostPort}}:8100"`,
       "    env_file:",
       "      - .env",
       "    volumes:",
@@ -144,6 +179,7 @@ const AI_COMPOSE_BUILDERS = {
     ],
     volume: null,
     envLines: [
+      `AI_SERVICE_PORT=${hostPort}`,
       "AI_PROVIDER=gemini",
       "GEMINI_API_KEY=your-gemini-api-key",
       "OPENAI_API_KEY=your-openai-api-key",
@@ -151,13 +187,16 @@ const AI_COMPOSE_BUILDERS = {
   }),
 };
 
-function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
+function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], hostPort = meta.port) {
+  const portMapping = meta.portEnvVar
+    ? `\${${meta.portEnvVar}:-${hostPort}}:${meta.containerPort}`
+    : `${hostPort}:${meta.containerPort}`;
   const lines = [
     `  ${name}:`,
     `    build: ./${buildDir}`,
     "    restart: unless-stopped",
     "    ports:",
-    `      - "${meta.port}:${meta.containerPort}"`,
+    `      - "${portMapping}"`,
     "    volumes:",
     `      - ./${buildDir}:/app`,
   ];
@@ -185,20 +224,20 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai }) {
+function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id]();
+    const dbSpec = DB_COMPOSE_BUILDERS[database.id](ports.database);
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
   }
 
   if (ai.id !== "none") {
-    const aiSpec = AI_COMPOSE_BUILDERS[ai.id]();
+    const aiSpec = AI_COMPOSE_BUILDERS[ai.id](ports.ai);
     serviceBlocks.push(aiSpec.lines.join("\n"));
     if (aiSpec.volume) volumes.push(aiSpec.volume);
     envLines.push(...aiSpec.envLines);
@@ -220,16 +259,17 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
 
   if (backend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("backend", "backend", backend, backendDeps, backendEnv).join("\n")
+      buildComposeService("backend", "backend", backend, backendDeps, backendEnv, ports.backend).join("\n")
     );
-    envLines.unshift(`PORT=${backend.containerPort}`);
+    envLines.unshift(`BACKEND_PORT=${ports.backend}`, `PORT=${backend.containerPort}`);
   }
 
   const frontendDeps = backend.id !== "none" ? ["backend"] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("frontend", "frontend", frontend, frontendDeps).join("\n")
+      buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join("\n")
     );
+    envLines.unshift(`FRONTEND_PORT=${ports.frontend}`);
   }
 
   const composeSections = [
@@ -253,7 +293,7 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   };
 }
 
-function buildDevContainer({ projectName, frontend, backend, database, ai }) {
+function buildDevContainer({ projectName, frontend, backend, database, ai, ports }) {
   const extensions = new Set([
     ...frontend.extensions,
     ...backend.extensions,
@@ -273,7 +313,7 @@ function buildDevContainer({ projectName, frontend, backend, database, ai }) {
             ? database.id
             : "workspace";
 
-  const forwardPorts = [frontend.port, backend.port, database.port, ai.port].filter(Boolean);
+  const forwardPorts = [ports.frontend, ports.backend, ports.database, ports.ai].filter(Boolean);
 
   const devcontainer = {
     name: `${projectName} DevStack`,
@@ -368,12 +408,12 @@ function buildStarterPostgresMigration() {
 `;
 }
 
-function buildProjectReadme({ projectName, frontend, backend, database, ai }) {
+function buildProjectReadme({ projectName, frontend, backend, database, ai, ports }) {
   const rows = [
-    ["Frontend", frontend.label, frontend.port ? `http://localhost:${frontend.port}` : "—"],
-    ["Backend", backend.label, backend.port ? `http://localhost:${backend.port}/health` : "—"],
-    ["Database", database.label, database.port ? `localhost:${database.port}` : "—"],
-    ["AI Layer", ai.label, ai.port ? `http://localhost:${ai.port}` : "—"],
+    ["Frontend", frontend.label, ports.frontend ? `http://localhost:${ports.frontend}` : "—"],
+    ["Backend", backend.label, ports.backend ? `http://localhost:${ports.backend}/health` : "—"],
+    ["Database", database.label, ports.database ? `localhost:${ports.database}` : "—"],
+    ["AI Layer", ai.label, ports.ai ? `http://localhost:${ports.ai}` : "—"],
   ]
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
@@ -444,11 +484,14 @@ export function generateStackFiles(rawConfig) {
     throw new Error("Select at least one component (frontend, backend, database, or ai).");
   }
 
+  const ports = resolveStackPorts({ frontend, backend, database, ai }, rawConfig.ports);
+
   const { composeYaml, envExample } = buildDockerCompose({
     frontend,
     backend,
     database,
     ai,
+    ports,
   });
 
   const files = {
@@ -459,10 +502,11 @@ export function generateStackFiles(rawConfig) {
       backend,
       database,
       ai,
+      ports,
     }),
     ".env.example": envExample,
     ".gitignore": "node_modules/\n.venv/\n__pycache__/\n.env\n.next/\ndist/\n",
-    "README.md": buildProjectReadme({ projectName, frontend, backend, database, ai }),
+    "README.md": buildProjectReadme({ projectName, frontend, backend, database, ai, ports }),
   };
 
   const context = {
@@ -470,6 +514,7 @@ export function generateStackFiles(rawConfig) {
     backend: backend.id,
     database: database.id,
     ai: ai.id,
+    ports,
   };
 
   if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
