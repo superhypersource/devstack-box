@@ -41,6 +41,8 @@ export const BUSINESS_PACKS = {
 `,
         "backend/main.py": `import os
 import httpx
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -53,7 +55,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-APPOINTMENTS = []
+DATABASE_URL = os.getenv("DATABASE_URL")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 
@@ -69,21 +71,65 @@ class QuestionIn(BaseModel):
     prompt: str
 
 
+def get_connection():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
+    try:
+        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    return {
+        "status": "ok",
+        "pack": "clinic-box",
+        "brand": ${serializeStringLiteral(brand)},
+        "database": "connected",
+    }
 
 
 @app.get("/api/appointments")
 def list_appointments():
-    return {"items": APPOINTMENTS}
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, patient_name, phone, visit_date, notes FROM appointments ORDER BY id ASC"
+                )
+                rows = cur.fetchall()
+        return {"items": rows}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
 
 
 @app.post("/api/appointments")
 def create_appointment(item: AppointmentIn):
-    record = {"id": len(APPOINTMENTS) + 1, **item.model_dump()}
-    APPOINTMENTS.append(record)
-    return record
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO appointments (patient_name, phone, visit_date, notes) VALUES (%s, %s, %s, %s) RETURNING id, patient_name, phone, visit_date, notes",
+                    (item.patient_name, item.phone, item.visit_date, item.notes),
+                )
+                record = cur.fetchone()
+                conn.commit()
+        return record
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
 
 
 @app.post("/api/receptionist")
@@ -195,12 +241,21 @@ async def ai_receptionist(body: QuestionIn):
   stock INTEGER NOT NULL DEFAULT 0,
   price NUMERIC(10,2) NOT NULL DEFAULT 0
 );
+
+INSERT INTO products (name, sku, stock, price)
+VALUES
+  ('Basmati Rice 5kg', 'RICE-5K', 4, 480.00),
+  ('Mustard Oil 1L', 'OIL-1L', 18, 165.00)
+ON CONFLICT (sku) DO NOTHING;
 `,
         "backend/server.js": `import express from "express";
 import cors from "cors";
+import pg from "pg";
 
+const { Pool } = pg;
 const app = express();
 const port = Number(process.env.PORT || 5000);
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000,http://localhost:5173")
   .split(",")
   .map((origin) => origin.trim())
@@ -220,18 +275,46 @@ app.use(express.json());
 
 const ALLOWED_PRODUCT_FIELDS = new Set(["name", "sku", "stock", "price"]);
 
-const inventory = [
-  { id: 1, name: "Basmati Rice 5kg", sku: "RICE-5K", stock: 4, price: 480 },
-  { id: 2, name: "Mustard Oil 1L", sku: "OIL-1L", stock: 18, price: 165 },
-];
+function formatProduct(row) {
+  return {
+    id: Number(row.id),
+    name: row.name,
+    sku: row.sku,
+    stock: Number(row.stock),
+    price: Number(row.price),
+  };
+}
 
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok", pack: "dukaan-box", brand: ${serializeStringLiteral(brand)} });
+app.get("/health", async (_req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    return res.json({
+      status: "ok",
+      pack: "dukaan-box",
+      brand: ${serializeStringLiteral(brand)},
+      database: "connected",
+    });
+  } catch (err) {
+    return res.status(503).json({
+      status: "error",
+      pack: "dukaan-box",
+      error: "Database unavailable: " + err.message,
+    });
+  }
 });
 
-app.get("/api/products", (_req, res) => res.json({ items: inventory }));
+app.get("/api/products", async (_req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT id, name, sku, stock, price FROM products ORDER BY id ASC"
+    );
+    return res.json({ items: result.rows.map(formatProduct) });
+  } catch (err) {
+    return res.status(503).json({ error: "Database unavailable: " + err.message });
+  }
+});
 
-app.post("/api/products", (req, res) => {
+app.post("/api/products", async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return res.status(400).json({ error: "Request body must be a JSON object." });
@@ -255,19 +338,30 @@ app.post("/api/products", (req, res) => {
     return res.status(400).json({ error: "Field 'price' must be a non-negative number." });
   }
 
-  const item = {
-    id: inventory.length + 1,
-    name: body.name.trim(),
-    sku: body.sku.trim(),
-    stock: body.stock,
-    price: body.price,
-  };
-  inventory.push(item);
-  return res.status(201).json(item);
+  try {
+    const result = await pool.query(
+      "INSERT INTO products (name, sku, stock, price) VALUES ($1, $2, $3, $4) RETURNING id, name, sku, stock, price",
+      [body.name.trim(), body.sku.trim(), body.stock, body.price]
+    );
+    return res.status(201).json(formatProduct(result.rows[0]));
+  } catch (err) {
+    if (err && err.code === "23505") {
+      return res.status(409).json({ error: "Product with this SKU already exists." });
+    }
+    return res.status(503).json({ error: "Database unavailable: " + err.message });
+  }
 });
 
-app.get("/api/alerts/low-stock", (_req, res) => {
-  res.json({ lowStock: inventory.filter((p) => Number(p.stock) <= 5) });
+app.get("/api/alerts/low-stock", async (_req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT id, name, sku, stock, price FROM products WHERE stock <= $1 ORDER BY id ASC",
+      [5]
+    );
+    return res.json({ lowStock: result.rows.map(formatProduct) });
+  } catch (err) {
+    return res.status(503).json({ error: "Database unavailable: " + err.message });
+  }
 });
 
 app.listen(port, "0.0.0.0", () => {
@@ -359,6 +453,8 @@ app.listen(port, "0.0.0.0", () => {
 `,
         "backend/main.py": `import os
 import httpx
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -371,6 +467,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+DATABASE_URL = os.getenv("DATABASE_URL")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 
@@ -379,9 +476,71 @@ class DoubtRequest(BaseModel):
     prompt: str
 
 
+class StudyNoteIn(BaseModel):
+    subject: str
+    title: str
+    content: str
+
+
+def get_connection():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
+    try:
+        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    return {
+        "status": "ok",
+        "pack": "coaching-box",
+        "brand": ${serializeStringLiteral(brand)},
+        "database": "connected",
+    }
+
+
+@app.get("/api/notes")
+def list_notes():
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, subject, title, content FROM study_notes ORDER BY id ASC"
+                )
+                rows = cur.fetchall()
+        return {"items": rows}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+
+
+@app.post("/api/notes", status_code=201)
+def create_note(note: StudyNoteIn):
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO study_notes (subject, title, content) VALUES (%s, %s, %s) RETURNING id, subject, title, content",
+                    (note.subject, note.title, note.content),
+                )
+                record = cur.fetchone()
+                conn.commit()
+        return record
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
 
 
 @app.post("/api/doubt-solver")
@@ -454,13 +613,15 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
 
   const brand = (brandName || pack.defaultBrand).trim();
   const phone = (contact || pack.defaultContact).trim();
+  const overlay = pack.buildOverlay({ brand, contact: phone });
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
+    hasInitSql: Boolean(overlay["db/init.sql"]),
   });
 
   return {
     ...baseFiles,
-    ...pack.buildOverlay({ brand, contact: phone }),
+    ...overlay,
   };
 }

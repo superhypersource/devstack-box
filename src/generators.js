@@ -7,8 +7,12 @@ function generateSecret() {
 }
 
 const DB_COMPOSE_BUILDERS = {
-  postgres: () => {
+  postgres: ({ hasInitSql = false } = {}) => {
     const password = generateSecret();
+    const volumeLines = ["      - postgres_data:/var/lib/postgresql/data"];
+    if (hasInitSql) {
+      volumeLines.push("      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro");
+    }
     return {
       lines: [
         "  postgres:",
@@ -21,7 +25,7 @@ const DB_COMPOSE_BUILDERS = {
         "    ports:",
         '      - "127.0.0.1:5432:5432"',
         "    volumes:",
-        "      - postgres_data:/var/lib/postgresql/data",
+        ...volumeLines,
         "    healthcheck:",
         '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
         "      interval: 10s",
@@ -174,8 +178,21 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
 
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
-    for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+    const hasCondition = dependsOn.some(
+      (dep) => typeof dep === "object" && dep !== null && Boolean(dep.condition)
+    );
+    if (hasCondition) {
+      for (const dep of dependsOn) {
+        const serviceName = typeof dep === "string" ? dep : dep.service;
+        const condition =
+          typeof dep === "string" ? "service_started" : dep.condition || "service_started";
+        lines.push(`      ${serviceName}:`, `        condition: ${condition}`);
+      }
+    } else {
+      for (const dep of dependsOn) {
+        const serviceName = typeof dep === "string" ? dep : dep.service;
+        lines.push(`      - ${serviceName}`);
+      }
     }
   }
 
@@ -183,13 +200,13 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = []) {
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai }) {
+function buildDockerCompose({ frontend, backend, database, ai, hasInitSql = false }) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id]();
+    const dbSpec = DB_COMPOSE_BUILDERS[database.id]({ hasInitSql });
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
@@ -203,10 +220,21 @@ function buildDockerCompose({ frontend, backend, database, ai }) {
   }
 
   const backendDeps = [];
-  if (database.id !== "none") backendDeps.push(database.id);
+  if (database.id === "postgres") {
+    backendDeps.push({ service: "postgres", condition: "service_healthy" });
+  } else if (database.id !== "none") {
+    backendDeps.push(database.id);
+  }
   if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
 
   const backendEnv = [];
+  if (database.id === "postgres") {
+    backendEnv.push("DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}");
+  } else if (database.id === "mongodb") {
+    backendEnv.push("MONGO_URI: ${MONGO_URI:?Set MONGO_URI in .env}");
+  } else if (database.id === "redis") {
+    backendEnv.push("REDIS_URL: ${REDIS_URL:?Set REDIS_URL in .env}");
+  }
   if (ai.id === "ollama") {
     backendEnv.push(
       "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
@@ -353,6 +381,7 @@ export function generateStackFiles(rawConfig) {
     backend,
     database,
     ai,
+    hasInitSql: Boolean(rawConfig.hasInitSql),
   });
 
   const files = {

@@ -185,27 +185,44 @@ export default function RootLayout({ children }) {
 };
 
 export const BACKEND_TEMPLATES = {
-  express: (projectName) => ({
-    "backend/Dockerfile": `FROM node:22-alpine
-WORKDIR /app
-COPY package.json ./
-RUN npm install
-COPY . .
-EXPOSE 5000
-CMD ["npm", "start"]
-`,
-    "backend/package.json": JSON.stringify(
-      {
-        name: `${projectName}-backend`,
-        version: "0.1.0",
-        type: "module",
-        scripts: { start: "node server.js" },
-        dependencies: { express: "^4.21.0", cors: "^2.8.5" },
-      },
-      null,
-      2
-    ) + "\n",
-    "backend/server.js": `import express from "express";
+  express: (projectName, options = {}) => {
+    const hasPostgres = options.database === "postgres";
+    const dependencies = { express: "^4.21.0", cors: "^2.8.5" };
+    if (hasPostgres) {
+      dependencies.pg = "^8.13.0";
+    }
+
+    const serverJs = hasPostgres
+      ? `import express from "express";
+import cors from "cors";
+import pg from "pg";
+
+const { Pool } = pg;
+const app = express();
+const port = Number(process.env.PORT || 5000);
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+app.use(cors());
+app.use(express.json());
+
+app.get("/health", async (_req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    return res.json({ status: "ok", service: "${projectName}-backend", database: "connected" });
+  } catch (err) {
+    return res.status(503).json({
+      status: "error",
+      service: "${projectName}-backend",
+      error: "Database unavailable: " + err.message,
+    });
+  }
+});
+
+app.listen(port, "0.0.0.0", () => {
+  console.log(\`Express API listening on port \${port}\`);
+});
+`
+      : `import express from "express";
 import cors from "cors";
 
 const app = express();
@@ -221,22 +238,99 @@ app.get("/health", (_req, res) => {
 app.listen(port, "0.0.0.0", () => {
   console.log(\`Express API listening on port \${port}\`);
 });
+`;
+
+    return {
+      "backend/Dockerfile": `FROM node:22-alpine
+WORKDIR /app
+COPY package.json ./
+RUN npm install
+COPY . .
+EXPOSE 5000
+CMD ["npm", "start"]
 `,
-  }),
+      "backend/package.json": JSON.stringify(
+        {
+          name: `${projectName}-backend`,
+          version: "0.1.0",
+          type: "module",
+          scripts: { start: "node server.js" },
+          dependencies,
+        },
+        null,
+        2
+      ) + "\n",
+      "backend/server.js": serverJs,
+    };
+  },
 
   fastapi: (projectName, options = {}) => {
     const hasOllama = options.ai === "ollama";
-    const requirements = hasOllama
-      ? `fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-httpx>=0.27.0
-`
-      : `fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-`;
+    const hasPostgres = options.database === "postgres";
+    const reqLines = ["fastapi>=0.115.0", "uvicorn[standard]>=0.32.0"];
+    if (hasOllama) reqLines.push("httpx>=0.27.0");
+    if (hasPostgres) reqLines.push("psycopg[binary]>=3.2.0");
+    const requirements = reqLines.join("\n") + "\n";
 
-    const mainPy = hasOllama
-      ? `import os
+    let mainPy;
+    if (hasOllama && hasPostgres) {
+      mainPy = `import os
+import httpx
+import psycopg
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+app = FastAPI(title="${projectName} Universal AI API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+
+
+class ChatRequest(BaseModel):
+    prompt: str
+
+
+@app.get("/health")
+def health():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    return {
+        "status": "ok",
+        "service": "${projectName}-fastapi",
+        "database": "connected",
+        "ollama": OLLAMA_BASE_URL,
+    }
+
+
+@app.post("/api/chat")
+async def chat(body: ChatRequest):
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
+            )
+            resp.raise_for_status()
+            return {"reply": resp.json().get("response", "")}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
+`;
+    } else if (hasOllama) {
+      mainPy = `import os
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -275,8 +369,30 @@ async def chat(body: ChatRequest):
             return {"reply": resp.json().get("response", "")}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
-`
-      : `from fastapi import FastAPI
+`;
+    } else if (hasPostgres) {
+      mainPy = `import os
+import psycopg
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI(title="${projectName} API")
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+
+@app.get("/health")
+def health():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    return {"status": "ok", "service": "${projectName}-fastapi", "database": "connected"}
+`;
+    } else {
+      mainPy = `from fastapi import FastAPI
 
 app = FastAPI(title="${projectName} API")
 
@@ -285,6 +401,7 @@ app = FastAPI(title="${projectName} API")
 def health():
     return {"status": "ok", "service": "${projectName}-fastapi"}
 `;
+    }
 
     return {
       "backend/Dockerfile": `FROM python:3.12-slim
@@ -300,8 +417,102 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     };
   },
 
-  gin: (projectName) => ({
-    "backend/Dockerfile": `FROM golang:1.23-alpine
+  gin: (projectName, options = {}) => {
+    const hasPostgres = options.database === "postgres";
+    const moduleName = `${projectName.replace(/[^a-zA-Z0-9_-]/g, "")}-backend`;
+    const goMod = hasPostgres
+      ? `module ${moduleName}
+
+go 1.23
+
+require (
+\tgithub.com/gin-gonic/gin v1.10.0
+\tgithub.com/jackc/pgx/v5 v5.7.2
+)
+`
+      : `module ${moduleName}
+
+go 1.23
+
+require github.com/gin-gonic/gin v1.10.0
+`;
+
+    const mainGo = hasPostgres
+      ? `package main
+
+import (
+\t"context"
+\t"net/http"
+\t"os"
+\t"time"
+
+\t"github.com/gin-gonic/gin"
+\t"github.com/jackc/pgx/v5"
+)
+
+func main() {
+\tr := gin.Default()
+\tr.GET("/health", func(c *gin.Context) {
+\t\tdatabaseURL := os.Getenv("DATABASE_URL")
+\t\tif databaseURL == "" {
+\t\t\tc.JSON(http.StatusServiceUnavailable, gin.H{
+\t\t\t\t"status":  "error",
+\t\t\t\t"service": "${projectName}-gin",
+\t\t\t\t"error":   "Database unavailable: DATABASE_URL is not set",
+\t\t\t})
+\t\t\treturn
+\t\t}
+\t\tctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+\t\tdefer cancel()
+\t\tconn, err := pgx.Connect(ctx, databaseURL)
+\t\tif err != nil {
+\t\t\tc.JSON(http.StatusServiceUnavailable, gin.H{
+\t\t\t\t"status":  "error",
+\t\t\t\t"service": "${projectName}-gin",
+\t\t\t\t"error":   "Database unavailable: " + err.Error(),
+\t\t\t})
+\t\t\treturn
+\t\t}
+\t\tdefer conn.Close(ctx)
+\t\tif err := conn.Ping(ctx); err != nil {
+\t\t\tc.JSON(http.StatusServiceUnavailable, gin.H{
+\t\t\t\t"status":  "error",
+\t\t\t\t"service": "${projectName}-gin",
+\t\t\t\t"error":   "Database unavailable: " + err.Error(),
+\t\t\t})
+\t\t\treturn
+\t\t}
+\t\tc.JSON(http.StatusOK, gin.H{
+\t\t\t"status":   "ok",
+\t\t\t"service":  "${projectName}-gin",
+\t\t\t"database": "connected",
+\t\t})
+\t})
+\t_ = r.Run(":8080")
+}
+`
+      : `package main
+
+import (
+\t"net/http"
+
+\t"github.com/gin-gonic/gin"
+)
+
+func main() {
+\tr := gin.Default()
+\tr.GET("/health", func(c *gin.Context) {
+\t\tc.JSON(http.StatusOK, gin.H{
+\t\t\t"status":  "ok",
+\t\t\t"service": "${projectName}-gin",
+\t\t})
+\t})
+\t_ = r.Run(":8080")
+}
+`;
+
+    return {
+      "backend/Dockerfile": `FROM golang:1.23-alpine
 WORKDIR /app
 COPY go.mod ./
 RUN go mod download || true
@@ -310,32 +521,10 @@ RUN go build -o server .
 EXPOSE 8080
 CMD ["./server"]
 `,
-    "backend/go.mod": `module ${projectName.replace(/[^a-zA-Z0-9_-]/g, "")}-backend
-
-go 1.23
-
-require github.com/gin-gonic/gin v1.10.0
-`,
-    "backend/main.go": `package main
-
-import (
-	"net/http"
-
-	"github.com/gin-gonic/gin"
-)
-
-func main() {
-	r := gin.Default()
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status":  "ok",
-			"service": "${projectName}-gin",
-		})
-	})
-	_ = r.Run(":8080")
-}
-`,
-  }),
+      "backend/go.mod": goMod,
+      "backend/main.go": mainGo,
+    };
+  },
 };
 
 export const AI_TEMPLATES = {
