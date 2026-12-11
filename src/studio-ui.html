@@ -1,118 +1,120 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#38BDF8" />
     <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
     <title>DevStack Studio — Container & AI Stack Builder</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/tokens.css" />
   </head>
-  <body class="min-h-screen bg-slate-950 text-slate-100">
-    <header class="border-b border-slate-800 bg-slate-900/80 px-6 py-4 flex items-center justify-between">
+  <body>
+    <header class="studio-header">
       <div>
-        <h1 class="text-xl font-bold text-sky-400">DevStack Studio</h1>
-        <p class="text-xs text-slate-400">Idea-to-Container &bull; Repo Bundler &bull; DevContainer Builder</p>
+        <h1 class="text-xl font-bold text-sky">DevStack Studio</h1>
+        <p class="text-xs text-secondary">Idea-to-Container &bull; Repo Bundler &bull; DevContainer Builder</p>
       </div>
-      <div class="flex gap-2">
-        <button id="download-btn" class="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700">
+      <div class="studio-actions">
+        <button id="download-btn" class="btn btn-secondary">
           Download JSON Bundle
         </button>
-        <button id="write-btn" class="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400">
+        <button id="write-btn" class="btn btn-emerald">
           Write Project to Disk
         </button>
       </div>
     </header>
 
-    <main class="grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-73px)]">
+    <main class="studio-main">
       <!-- Left Controls -->
-      <section class="lg:col-span-5 border-r border-slate-800 p-5 space-y-5 overflow-y-auto">
-        <div class="flex gap-2 border-b border-slate-800 pb-3">
-          <button data-tab="idea" class="tab-btn rounded-lg bg-sky-500 text-slate-950 px-3 py-1.5 text-xs font-semibold">Idea Mode</button>
-          <button data-tab="custom" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Stack Builder</button>
-          <button data-tab="scan" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Repo Scanner</button>
+      <section class="studio-controls space-y-5">
+        <div class="studio-tabs">
+          <button data-tab="idea" class="tab-btn is-active">Idea Mode</button>
+          <button data-tab="custom" class="tab-btn">Stack Builder</button>
+          <button data-tab="scan" class="tab-btn">Repo Scanner</button>
         </div>
 
         <!-- Idea Panel -->
         <div id="panel-idea" class="space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Describe your app idea (English / Hinglish)</label>
+          <label class="field-label field-label--strong" for="idea-input">Describe your app idea (English / Hinglish)</label>
           <textarea id="idea-input" rows="3" placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus:border-sky-500 focus:outline-none"></textarea>
-          <button id="plan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+            class="studio-control studio-textarea"></textarea>
+          <button id="plan-btn" class="btn btn-primary">
             Plan &amp; Generate Container Stack
           </button>
-          <ul id="rationale-list" class="space-y-1 text-xs text-slate-300 list-disc pl-4"></ul>
+          <ul id="rationale-list" class="space-y-1 text-xs text-body list-disc pl-4"></ul>
         </div>
 
         <!-- Custom Builder Panel -->
         <div id="panel-custom" class="hidden space-y-3">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="form-grid-responsive">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Quick Preset</label>
-              <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"></select>
+              <label class="field-label" for="preset-select">Quick Preset</label>
+              <select id="preset-select" class="studio-control"></select>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Business Pack (White-Label)</label>
-              <select id="pack-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"></select>
+              <label class="field-label" for="pack-select">Business Pack (White-Label)</label>
+              <select id="pack-select" class="studio-control"></select>
             </div>
           </div>
           <div id="brand-row" class="hidden">
-            <label class="block text-xs text-slate-400 mb-1">Business Brand Name</label>
-            <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" />
+            <label class="field-label" for="brand-name">Business Brand Name</label>
+            <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic" class="studio-control" />
           </div>
-          <div class="grid grid-cols-2 gap-3">
+          <div class="form-grid-2">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Frontend</label>
-              <select id="sel-frontend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm"></select>
+              <label class="field-label" for="sel-frontend">Frontend</label>
+              <select id="sel-frontend" class="studio-control"></select>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Backend</label>
-              <select id="sel-backend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm"></select>
+              <label class="field-label" for="sel-backend">Backend</label>
+              <select id="sel-backend" class="studio-control"></select>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Database</label>
-              <select id="sel-database" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm"></select>
+              <label class="field-label" for="sel-database">Database</label>
+              <select id="sel-database" class="studio-control"></select>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">AI Layer</label>
-              <select id="sel-ai" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm"></select>
+              <label class="field-label" for="sel-ai">AI Layer</label>
+              <select id="sel-ai" class="studio-control"></select>
             </div>
           </div>
-          <button id="generate-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+          <button id="generate-btn" class="btn btn-primary">
             Generate Preview
           </button>
         </div>
 
         <!-- Repo Scanner Panel -->
         <div id="panel-scan" class="hidden space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
+          <label class="field-label field-label--strong" for="scan-path">Local Path or GitHub URL / owner/repo</label>
           <input id="scan-path" type="text" placeholder="e.g. ./my-project or superhypersource/repostitch"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
-          <button id="scan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+            class="studio-control" />
+          <button id="scan-btn" class="btn btn-primary">
             Scan Repo &amp; Build Bundle
           </button>
-          <div id="scan-results" class="space-y-2 text-xs text-slate-300"></div>
+          <div id="scan-results" class="space-y-2 text-xs text-body"></div>
         </div>
 
         <!-- Shared Project Name & Status -->
-        <div class="border-t border-slate-800 pt-4 space-y-2">
-          <label class="block text-xs text-slate-400">Project Name</label>
+        <div class="studio-project-meta space-y-2">
+          <label class="field-label" for="project-name">Project Name</label>
           <input id="project-name" type="text" value="my-devstack"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" />
-          <p id="status-msg" class="text-xs text-emerald-400 min-h-[1rem]"></p>
+            class="studio-control" />
+          <p id="status-msg" class="status-msg is-success"></p>
         </div>
       </section>
 
       <!-- Right Split-Screen Preview -->
-      <section class="lg:col-span-7 grid grid-cols-1 md:grid-cols-12">
-        <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Generated Files</h2>
-          <ul id="file-list" class="space-y-1 text-xs"></ul>
+      <section class="studio-preview">
+        <div class="studio-file-sidebar">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-secondary mb-3">Generated Files</h2>
+          <ul id="file-list" class="file-list space-y-1"></ul>
         </div>
-        <div class="md:col-span-8 p-4 flex flex-col">
-          <div class="flex items-center justify-between mb-2">
-            <span id="active-file" class="text-xs font-mono text-sky-400">Select a file</span>
+        <div class="studio-file-viewer">
+          <div class="studio-file-viewer-head">
+            <span id="active-file" class="text-xs font-mono text-sky">Select a file</span>
           </div>
-          <pre id="file-content" class="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre-wrap"></pre>
+          <pre id="file-content" class="code-viewer"></pre>
         </div>
       </section>
     </main>
@@ -124,7 +126,7 @@
       function setStatus(msg, isError = false) {
         const el = document.getElementById("status-msg");
         el.textContent = msg;
-        el.className = "text-xs min-h-[1rem] " + (isError ? "text-rose-400" : "text-emerald-400");
+        el.className = "status-msg " + (isError ? "is-error" : "is-success");
       }
 
       function renderFiles(files) {
@@ -136,7 +138,8 @@
           const li = document.createElement("li");
           const btn = document.createElement("button");
           btn.textContent = name;
-          btn.className = "w-full text-left px-2 py-1.5 rounded font-mono hover:bg-slate-800 " + (idx === 0 ? "bg-slate-800 text-sky-300" : "text-slate-300");
+          btn.dataset.file = name;
+          btn.className = "file-item-btn" + (idx === 0 ? " is-active" : "");
           btn.onclick = () => showFile(name);
           li.appendChild(btn);
           list.appendChild(li);
@@ -147,6 +150,9 @@
       function showFile(name) {
         document.getElementById("active-file").textContent = name;
         document.getElementById("file-content").textContent = currentFiles[name] || "";
+        document.querySelectorAll("#file-list button").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.file === name);
+        });
       }
 
       const csrfToken =
@@ -178,8 +184,7 @@
             document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
           });
           document.querySelectorAll(".tab-btn").forEach((b) => {
-            b.className = "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
-              (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
+            b.className = "tab-btn" + (b.dataset.tab === tab ? " is-active" : "");
           });
         });
       });
@@ -301,8 +306,8 @@
           document.getElementById("sel-ai").value = res.detected.ai;
           renderFiles(res.generatedFiles);
           document.getElementById("scan-results").innerHTML = `
-            <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
-            <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
+            <p class="font-semibold text-sky">Signals: ${res.signals.join(", ") || "Generic project"}</p>
+            <p class="font-semibold text-amber mt-2">Possibility Engine Suggestions:</p>
             <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
           `;
           setStatus("Repository scanned & container bundle generated");

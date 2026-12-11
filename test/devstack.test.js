@@ -1038,3 +1038,44 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.rm(scanDir, { recursive: true, force: true });
   }
 });
+
+test("Landing page and Browser Studio use shared offline tokens.css without Tailwind CDN", async () => {
+  const siteHtml = await fs.readFile(path.resolve("site/index.html"), "utf8");
+  const studioHtml = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+  const tokensCss = await fs.readFile(path.resolve("site/tokens.css"), "utf8");
+
+  for (const [label, html] of [
+    ["site/index.html", siteHtml],
+    ["src/studio-ui.html", studioHtml],
+  ]) {
+    assert.equal(html.includes("cdn.tailwindcss.com"), false, `${label} must not load Tailwind CDN`);
+    assert.doesNotMatch(html, /\b(zinc|slate)-\d+/, `${label} must not use zinc/slate classes`);
+    assert.match(html, /<html[^>]*class="dark"/, `${label} must set class="dark"`);
+    assert.match(html, /<meta name="color-scheme" content="dark"/, `${label} must set color-scheme`);
+    assert.match(html, /<meta name="theme-color"/, `${label} must set theme-color`);
+  }
+
+  assert.match(siteHtml, /<link rel="stylesheet" href="\.\/tokens\.css"/);
+  assert.match(studioHtml, /<link rel="stylesheet" href="\/tokens\.css"/);
+  assert.match(tokensCss, /--bg-void:\s*#06080c;/);
+  assert.match(tokensCss, /--control-px:/);
+  assert.match(tokensCss, /:focus-visible/);
+
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-tokens-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const cssRes = await fetch(`${baseUrl}/tokens.css`);
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers.get("content-type") || "", /^text\/css/);
+    const servedCss = await cssRes.text();
+    assert.equal(servedCss, tokensCss);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
