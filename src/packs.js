@@ -32,14 +32,17 @@ export const BUSINESS_PACKS = {
       const safeContact = escapeHtml(contact);
       const backendPort = ports?.backend ?? 8000;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS appointments (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS appointments (
   id SERIAL PRIMARY KEY,
-  patient_name TEXT NOT NULL,
-  phone TEXT NOT NULL,
-  visit_date TEXT NOT NULL,
-  notes TEXT DEFAULT '',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  patient_name TEXT NOT NULL CHECK (length(btrim(patient_name, E' \\t\\r\\n')) > 0),
+  phone TEXT NOT NULL CHECK (length(btrim(phone, E' \\t\\r\\n')) > 0),
+  visit_date DATE NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_appointments_visit_date ON appointments (visit_date);
+CREATE INDEX IF NOT EXISTS idx_appointments_phone ON appointments (phone);
 `,
         "backend/main.py": `import os
 import httpx
@@ -196,13 +199,17 @@ async def ai_receptionist(body: QuestionIn):
           ? "http://localhost:5173"
           : `http://localhost:${frontendPort},http://localhost:5173`;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS products (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS products (
   id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  sku TEXT UNIQUE NOT NULL,
-  stock INTEGER NOT NULL DEFAULT 0,
-  price NUMERIC(10,2) NOT NULL DEFAULT 0
+  name TEXT NOT NULL CHECK (length(btrim(name, E' \\t\\r\\n')) > 0),
+  sku TEXT UNIQUE NOT NULL CHECK (length(btrim(sku, E' \\t\\r\\n')) > 0),
+  stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+  price NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (price >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_products_low_stock ON products (stock) WHERE stock <= 5;
 `,
         "backend/server.js": `import express from "express";
 import cors from "cors";
@@ -359,12 +366,15 @@ app.listen(port, "0.0.0.0", () => {
       const safeContact = escapeHtml(contact);
       const backendPort = ports?.backend ?? 8000;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS study_notes (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS study_notes (
   id SERIAL PRIMARY KEY,
-  subject TEXT NOT NULL,
-  title TEXT NOT NULL,
-  content TEXT NOT NULL
+  subject TEXT NOT NULL CHECK (length(btrim(subject, E' \\t\\r\\n')) > 0),
+  title TEXT NOT NULL CHECK (length(btrim(title, E' \\t\\r\\n')) > 0),
+  content TEXT NOT NULL CHECK (length(btrim(content, E' \\t\\r\\n')) > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (subject, created_at DESC);
 `,
         "backend/main.py": `import os
 import httpx
@@ -461,8 +471,8 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     );
   }
 
-  const brand = (brandName || pack.defaultBrand).trim();
-  const phone = (contact || pack.defaultContact).trim();
+  const brand = String(brandName ?? "").trim() || pack.defaultBrand;
+  const phone = String(contact ?? "").trim() || pack.defaultContact;
   const resolvedPorts = resolveStackPorts(
     {
       frontend: findOption("frontend", pack.stack.frontend || "none"),
@@ -472,16 +482,14 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     },
     ports
   );
-  const overlay = pack.buildOverlay({ brand, contact: phone, ports: resolvedPorts });
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,
     ...pack.stack,
     ports,
-    postgresInitSql: Boolean(overlay["db/init.sql"]),
   });
 
   return {
     ...baseFiles,
-    ...overlay,
+    ...pack.buildOverlay({ brand, contact: phone, ports: resolvedPorts }),
   };
 }
