@@ -6,6 +6,22 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
+
+const DOCKERIGNORE_CONTENT = [
+  "node_modules/",
+  ".next/",
+  ".venv/",
+  "__pycache__/",
+  "*.pyc",
+  ".git/",
+  ".gitignore",
+  ".env",
+  ".env.*",
+  "dist/",
+  "",
+].join("\n");
+
 function parsePortOverride(value, label) {
   if (value === undefined || value === null || value === "") {
     return null;
@@ -36,8 +52,6 @@ export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts 
     ai: ai.id !== "none" ? aiOverride ?? ai.port : null,
   };
 }
-
-const NODE_APP_TEMPLATE_IDS = new Set(["tailwind", "nextjs", "express"]);
 
 const DB_COMPOSE_BUILDERS = {
   postgres: (hostPort = 5432, { initSql = false } = {}) => {
@@ -93,7 +107,7 @@ const DB_COMPOSE_BUILDERS = {
         "    volumes:",
         "      - mongo_data:/data/db",
         "    healthcheck:",
-        '      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\')"]',
+        '      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\').ok"]',
         "      interval: 10s",
         "      timeout: 5s",
         "      retries: 5",
@@ -277,7 +291,7 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (meta.id === "bootstrap") {
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
-  } else if (NODE_APP_TEMPLATE_IDS.has(meta.id)) {
+  } else if (NODE_SERVICE_IDS.has(meta.id)) {
     // Preserve image-installed node_modules under the host bind mount
     lines.push("      - /app/node_modules");
   }
@@ -522,12 +536,15 @@ export function generateStackFiles(rawConfig) {
 
   if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
     Object.assign(files, FRONTEND_TEMPLATES[frontend.id](projectName, context));
+    files["frontend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (backend.id !== "none" && BACKEND_TEMPLATES[backend.id]) {
     Object.assign(files, BACKEND_TEMPLATES[backend.id](projectName, context));
+    files["backend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (ai.id !== "none" && AI_TEMPLATES[ai.id]) {
     Object.assign(files, AI_TEMPLATES[ai.id](projectName, context));
+    files["ai-service/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
 
   return files;
