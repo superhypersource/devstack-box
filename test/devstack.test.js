@@ -1474,13 +1474,56 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
   }
 });
 
+test("Landing page and Browser Studio use shared offline tokens.css without Tailwind CDN", async () => {
+  const siteHtml = await fs.readFile(path.resolve("site/index.html"), "utf8");
+  const studioHtml = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+  const tokensCss = await fs.readFile(path.resolve("site/tokens.css"), "utf8");
+
+  for (const [label, html] of [
+    ["site/index.html", siteHtml],
+    ["src/studio-ui.html", studioHtml],
+  ]) {
+    assert.equal(html.includes("cdn.tailwindcss.com"), false, `${label} must not load Tailwind CDN`);
+    assert.doesNotMatch(html, /\b(zinc|slate)-\d+/, `${label} must not use zinc/slate classes`);
+    assert.match(html, /<html[^>]*class="dark"/, `${label} must set class="dark"`);
+    assert.match(html, /<meta name="color-scheme" content="dark"/, `${label} must set color-scheme`);
+    assert.match(html, /<meta name="theme-color"/, `${label} must set theme-color`);
+  }
+
+  assert.match(siteHtml, /<link rel="stylesheet" href="\.\/tokens\.css"/);
+  assert.match(studioHtml, /<link rel="stylesheet" href="\/tokens\.css"/);
+  assert.match(tokensCss, /--bg-void:\s*#06080c;/);
+  assert.match(tokensCss, /--control-px:/);
+  assert.match(tokensCss, /:focus-visible/);
+
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-tokens-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const cssRes = await fetch(`${baseUrl}/tokens.css`);
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers.get("content-type") || "", /^text\/css/);
+    const servedCss = await cssRes.text();
+    assert.equal(servedCss, tokensCss);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
 test("Browser Studio UI includes active highlight, truncation, copy button, loading helper, and mobile layout polish", async () => {
   const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+  const tokensCss = await fs.readFile(path.resolve("site/tokens.css"), "utf8");
 
-  // Header mobile wrapping and non-wrapping buttons
-  assert.match(html, /<header[^>]*flex-wrap[^>]*gap-3/);
-  assert.match(html, /id="download-btn"[^>]*whitespace-nowrap/);
-  assert.match(html, /id="write-btn"[^>]*whitespace-nowrap/);
+  // Header mobile wrapping and non-wrapping buttons (backed by tokens.css)
+  assert.match(html, /<header[^>]*class="[^"]*studio-header/);
+  assert.match(tokensCss, /\.studio-header\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:/s);
+  assert.match(html, /id="download-btn"[^>]*class="[^"]*btn/);
+  assert.match(html, /id="write-btn"[^>]*class="[^"]*btn/);
+  assert.match(tokensCss, /\.btn\s*\{[^}]*white-space:\s*nowrap;/s);
 
   // Neutral scan-path placeholder without personal or OS-specific paths
   assert.match(html, /id="scan-path"[^>]*placeholder="\.\/my-project or owner\/repo"/);
@@ -1488,11 +1531,14 @@ test("Browser Studio UI includes active highlight, truncation, copy button, load
 
   // Preview pane: unwrapped horizontal-scrolling code + Copy button
   assert.match(html, /id="copy-btn"/);
-  assert.match(html, /id="file-content"[^>]*overflow-x-auto[^>]*whitespace-pre(?!-wrap)/);
+  assert.match(html, /id="file-content"[^>]*class="[^"]*code-viewer/);
+  assert.match(tokensCss, /\.code-viewer\s*\{[^}]*overflow-x:\s*auto;[^}]*white-space:\s*pre;/s);
   assert.equal(html.includes("whitespace-pre-wrap"), false);
+  assert.equal(tokensCss.includes("white-space: pre-wrap"), false);
 
   // File list truncation, tooltips, and active highlight with aria-current
-  assert.match(html, /truncate overflow-hidden/);
+  assert.match(html, /file-item-btn/);
+  assert.match(tokensCss, /\.file-item-btn\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
   assert.match(html, /btn\.title = name/);
   assert.match(html, /aria-current/);
   assert.match(html, /scrollIntoView/);
