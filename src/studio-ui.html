@@ -6,18 +6,35 @@
     <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
     <title>DevStack Studio — Container & AI Stack Builder</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      .code-scroll::-webkit-scrollbar {
+        height: 6px;
+        width: 6px;
+      }
+      .code-scroll::-webkit-scrollbar-track {
+        background: #0f172a;
+        border-radius: 9999px;
+      }
+      .code-scroll::-webkit-scrollbar-thumb {
+        background: #334155;
+        border-radius: 9999px;
+      }
+      .code-scroll::-webkit-scrollbar-thumb:hover {
+        background: #475569;
+      }
+    </style>
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100">
-    <header class="border-b border-slate-800 bg-slate-900/80 px-6 py-4 flex items-center justify-between">
+    <header class="border-b border-slate-800 bg-slate-900/80 px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-xl font-bold text-sky-400">DevStack Studio</h1>
         <p class="text-xs text-slate-400">Idea-to-Container &bull; Repo Bundler &bull; DevContainer Builder</p>
       </div>
-      <div class="flex gap-2">
-        <button id="download-btn" class="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700">
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="download-btn" type="button" class="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700 transition-colors">
           Download JSON Bundle
         </button>
-        <button id="write-btn" class="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400">
+        <button id="write-btn" type="button" class="whitespace-nowrap inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
           Write Project to Disk
         </button>
       </div>
@@ -56,7 +73,7 @@
           <label class="block text-xs font-medium text-slate-300">Describe your app idea (English / Hinglish)</label>
           <textarea id="idea-input" rows="3" placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus:border-sky-500 focus:outline-none"></textarea>
-          <button id="plan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+          <button id="plan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Plan &amp; Generate Container Stack
           </button>
           <ul id="rationale-list" class="space-y-1 text-xs text-slate-300 list-disc pl-4"></ul>
@@ -180,8 +197,7 @@
               </div>
             </div>
           </div>
-
-          <button id="generate-btn" type="button" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+          <button id="generate-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Generate Preview
           </button>
         </div>
@@ -189,9 +205,9 @@
         <!-- Repo Scanner Panel -->
         <div id="panel-scan" class="hidden space-y-3">
           <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
-          <input id="scan-path" type="text" placeholder="e.g. ./my-project or superhypersource/repostitch"
+          <input id="scan-path" type="text" placeholder="./my-project or owner/repo"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
-          <button id="scan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
+          <button id="scan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Scan Repo &amp; Build Bundle
           </button>
           <div id="scan-results" class="space-y-2 text-xs text-slate-300"></div>
@@ -233,16 +249,19 @@
           </p>
         </div>
 
-        <div class="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0">
-          <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4">
+        <div class="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 min-w-0">
+          <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4 min-w-0">
             <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Generated Files</h2>
             <ul id="file-list" class="space-y-1 text-xs"></ul>
           </div>
-          <div class="md:col-span-8 p-4 flex flex-col min-w-0">
-            <div class="flex items-center justify-between mb-2">
-              <span id="active-file" class="text-xs font-mono text-sky-400">Select a file</span>
+          <div id="file-preview-pane" class="md:col-span-8 p-4 flex flex-col min-w-0">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span id="active-file" class="text-xs font-mono text-sky-400 truncate">Select a file</span>
+              <button id="copy-btn" type="button" disabled class="shrink-0 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+                Copy
+              </button>
             </div>
-            <pre id="file-content" class="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre-wrap"></pre>
+            <pre id="file-content" class="code-scroll flex-1 overflow-x-auto overflow-y-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre"></pre>
           </div>
         </div>
       </section>
@@ -250,13 +269,18 @@
 
     <script>
       let currentFiles = {};
+      let activeFile = null;
       let catalogData = null;
+      let isBusy = false;
+      let copyResetTimer = null;
       let builderMode = "custom"; // "custom" | "pack"
       let activeSource = {
         type: "custom", // "custom" | "pack" | "idea" | "scan"
         packId: "",
         detail: "my-devstack",
       };
+
+      const ACTION_BUTTON_IDS = ["plan-btn", "generate-btn", "write-btn", "scan-btn"];
 
       const SOURCE_LABELS = {
         custom: "Custom Stack",
@@ -361,6 +385,93 @@
         el.className = "text-xs min-h-[1rem] " + (isError ? "text-rose-400" : "text-emerald-400");
       }
 
+      function createSpinnerElement() {
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        svg.setAttribute("class", "h-3.5 w-3.5 animate-spin shrink-0");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("aria-hidden", "true");
+
+        const circle = document.createElementNS(svgNS, "circle");
+        circle.setAttribute("class", "opacity-25");
+        circle.setAttribute("cx", "12");
+        circle.setAttribute("cy", "12");
+        circle.setAttribute("r", "10");
+        circle.setAttribute("stroke", "currentColor");
+        circle.setAttribute("stroke-width", "4");
+
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("class", "opacity-75");
+        path.setAttribute("fill", "currentColor");
+        path.setAttribute("d", "M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z");
+
+        svg.appendChild(circle);
+        svg.appendChild(path);
+        return svg;
+      }
+
+      async function withLoading(triggerBtn, loadingLabel, fn) {
+        if (isBusy) return;
+        isBusy = true;
+        setStatus("");
+
+        const buttons = ACTION_BUTTON_IDS.map((id) => document.getElementById(id)).filter(Boolean);
+        const originalText = triggerBtn ? triggerBtn.textContent : "";
+
+        buttons.forEach((btn) => {
+          btn.disabled = true;
+        });
+
+        if (triggerBtn && loadingLabel) {
+          triggerBtn.setAttribute("aria-busy", "true");
+          triggerBtn.textContent = "";
+          triggerBtn.appendChild(createSpinnerElement());
+          const labelSpan = document.createElement("span");
+          labelSpan.textContent = loadingLabel;
+          triggerBtn.appendChild(labelSpan);
+        }
+
+        try {
+          return await fn();
+        } finally {
+          if (triggerBtn) {
+            triggerBtn.textContent = originalText;
+            triggerBtn.removeAttribute("aria-busy");
+          }
+          buttons.forEach((btn) => {
+            btn.disabled = false;
+          });
+          isBusy = false;
+        }
+      }
+
+      function resetCopyButton() {
+        const copyBtn = document.getElementById("copy-btn");
+        if (!copyBtn) return;
+        if (copyResetTimer) {
+          clearTimeout(copyResetTimer);
+          copyResetTimer = null;
+        }
+        copyBtn.textContent = "Copy";
+        copyBtn.disabled = !activeFile;
+      }
+
+      function updateActiveFileHighlight() {
+        const buttons = document.querySelectorAll("#file-list button[data-file]");
+        buttons.forEach((btn) => {
+          const isActive = btn.dataset.file === activeFile;
+          btn.classList.toggle("bg-slate-800", isActive);
+          btn.classList.toggle("text-sky-300", isActive);
+          btn.classList.toggle("text-slate-300", !isActive);
+          if (isActive) {
+            btn.setAttribute("aria-current", "true");
+          } else {
+            btn.removeAttribute("aria-current");
+          }
+        });
+      }
+
       function hideConflictBar() {
         const bar = document.getElementById("conflict-bar");
         const list = document.getElementById("conflict-list");
@@ -396,32 +507,76 @@
         const list = document.getElementById("file-list");
         list.innerHTML = "";
         const names = Object.keys(currentFiles);
-        names.forEach((name, idx) => {
+        names.forEach((name) => {
           const li = document.createElement("li");
           const btn = document.createElement("button");
           btn.type = "button";
           btn.dataset.file = name;
+          btn.title = name;
           btn.textContent = name;
-          btn.className =
-            "file-item-btn w-full text-left px-2 py-1.5 rounded font-mono truncate hover:bg-slate-800 " +
-            (idx === 0 ? "bg-slate-800 text-sky-300" : "text-slate-300");
-          btn.onclick = () => showFile(name);
+          btn.className = "file-item-btn block w-full text-left px-2 py-1.5 rounded font-mono truncate overflow-hidden hover:bg-slate-800 text-slate-300 transition-colors";
+          btn.onclick = () => showFile(name, { scrollOnMobile: true });
           li.appendChild(btn);
           list.appendChild(li);
         });
-        if (names.length > 0) showFile(names[0]);
+        if (names.length > 0) {
+          showFile(names[0], { scrollOnMobile: false });
+        } else {
+          activeFile = null;
+          document.getElementById("active-file").textContent = "Select a file";
+          document.getElementById("file-content").textContent = "";
+          resetCopyButton();
+        }
       }
 
-      function showFile(name) {
+      function showFile(name, { scrollOnMobile = false } = {}) {
+        activeFile = name;
         document.getElementById("active-file").textContent = name;
         document.getElementById("file-content").textContent = currentFiles[name] || "";
-        document.querySelectorAll(".file-item-btn").forEach((btn) => {
-          const isActive = btn.dataset.file === name;
-          btn.className =
-            "file-item-btn w-full text-left px-2 py-1.5 rounded font-mono truncate hover:bg-slate-800 " +
-            (isActive ? "bg-slate-800 text-sky-300" : "text-slate-300");
-        });
+        updateActiveFileHighlight();
+        resetCopyButton();
+
+        if (scrollOnMobile && window.matchMedia("(max-width: 767px)").matches) {
+          document.getElementById("file-preview-pane")?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        }
       }
+
+      document.getElementById("copy-btn").addEventListener("click", async () => {
+        if (!activeFile) return;
+        const copyBtn = document.getElementById("copy-btn");
+        const text = currentFiles[activeFile] ?? "";
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyBtn.textContent = "Copied";
+          copyResetTimer = setTimeout(() => {
+            copyBtn.textContent = "Copy";
+            copyResetTimer = null;
+          }, 1500);
+        } catch {
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyBtn.textContent = "Copy failed";
+          copyResetTimer = setTimeout(() => {
+            copyBtn.textContent = "Copy";
+            copyResetTimer = null;
+          }, 1500);
+        }
+      });
 
       const csrfToken =
         document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -667,7 +822,7 @@
         await triggerGenerate(false);
       });
 
-      async function triggerGenerate(writeToDisk, force = false) {
+      async function executeGenerate(writeToDisk, force = false) {
         hideConflictBar();
         try {
           const projectName = document.getElementById("project-name").value.trim() || "my-devstack";
@@ -709,6 +864,12 @@
         }
       }
 
+      async function triggerGenerate(writeToDisk, force = false) {
+        const triggerBtn = document.getElementById(writeToDisk ? "write-btn" : "generate-btn");
+        const loadingLabel = writeToDisk ? "Writing..." : "Generating...";
+        await withLoading(triggerBtn, loadingLabel, () => executeGenerate(writeToDisk, force));
+      }
+
       document.getElementById("generate-btn").addEventListener("click", () => {
         if (builderMode === "pack") {
           const packId = document.getElementById("pack-select").value;
@@ -727,7 +888,6 @@
         }
         triggerGenerate(false);
       });
-
       document.getElementById("write-btn").addEventListener("click", () => triggerGenerate(true));
       document.getElementById("conflict-confirm-btn").addEventListener("click", () => triggerGenerate(true, true));
       document.getElementById("conflict-cancel-btn").addEventListener("click", () => {
@@ -738,46 +898,52 @@
       document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
-        try {
-          const idea = document.getElementById("idea-input").value;
-          const plan = await postJson("/api/plan", { idea });
-          document.getElementById("project-name").value = plan.projectName;
-          document.getElementById("preset-select").value = "";
-          document.getElementById("sel-frontend").value = plan.frontend;
-          document.getElementById("sel-backend").value = plan.backend;
-          document.getElementById("sel-database").value = plan.database;
-          document.getElementById("sel-ai").value = plan.ai;
-          document.getElementById("rationale-list").innerHTML = plan.rationale.map((r) => `<li>${r}</li>`).join("");
-          clearPackState("idea", plan.projectName);
-          await triggerGenerate(false);
-        } catch (err) {
-          setStatus(err.message, true);
-        }
+        const planBtn = document.getElementById("plan-btn");
+        await withLoading(planBtn, "Planning...", async () => {
+          try {
+            const idea = document.getElementById("idea-input").value;
+            const plan = await postJson("/api/plan", { idea });
+            document.getElementById("project-name").value = plan.projectName;
+            document.getElementById("preset-select").value = "";
+            document.getElementById("sel-frontend").value = plan.frontend;
+            document.getElementById("sel-backend").value = plan.backend;
+            document.getElementById("sel-database").value = plan.database;
+            document.getElementById("sel-ai").value = plan.ai;
+            document.getElementById("rationale-list").innerHTML = plan.rationale.map((r) => `<li>${r}</li>`).join("");
+            clearPackState("idea", plan.projectName);
+            await executeGenerate(false);
+          } catch (err) {
+            setStatus(err.message, true);
+          }
+        });
       });
 
       document.getElementById("scan-btn").addEventListener("click", async () => {
-        hideConflictBar();
-        try {
-          const targetPath = document.getElementById("scan-path").value.trim();
-          const res = await postJson("/api/scan", { path: targetPath });
-          document.getElementById("project-name").value = res.detected.projectName;
-          document.getElementById("preset-select").value = "";
-          document.getElementById("sel-frontend").value = res.detected.frontend;
-          document.getElementById("sel-backend").value = res.detected.backend;
-          document.getElementById("sel-database").value = res.detected.database;
-          document.getElementById("sel-ai").value = res.detected.ai;
-          clearPackState("scan", res.detected.projectName);
-          renderFiles(res.generatedFiles);
-          document.getElementById("scan-results").innerHTML = `
-            <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
-            <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
-            <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
-          `;
-          setStatus("Repository scanned & container bundle generated");
-          await runPreflight();
-        } catch (err) {
-          setStatus(err.message, true);
-        }
+        const scanBtn = document.getElementById("scan-btn");
+        await withLoading(scanBtn, "Scanning...", async () => {
+          hideConflictBar();
+          try {
+            const targetPath = document.getElementById("scan-path").value.trim();
+            const res = await postJson("/api/scan", { path: targetPath });
+            document.getElementById("project-name").value = res.detected.projectName;
+            document.getElementById("preset-select").value = "";
+            document.getElementById("sel-frontend").value = res.detected.frontend;
+            document.getElementById("sel-backend").value = res.detected.backend;
+            document.getElementById("sel-database").value = res.detected.database;
+            document.getElementById("sel-ai").value = res.detected.ai;
+            clearPackState("scan", res.detected.projectName);
+            renderFiles(res.generatedFiles);
+            document.getElementById("scan-results").innerHTML = `
+              <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
+              <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
+              <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
+            `;
+            setStatus("Repository scanned & container bundle generated");
+            await runPreflight();
+          } catch (err) {
+            setStatus(err.message, true);
+          }
+        });
       });
 
       document.getElementById("download-btn").addEventListener("click", () => {
