@@ -695,6 +695,135 @@ for path in sys.argv[1:]:
   }
 });
 
+test("business packs handle trailing backslashes, Unicode line separators, non-string inputs, and POST /api/generate markers", async () => {
+  const edgeBrand = 'Clinic "One"\r\n\u2028Line2\u2029Line3\\';
+  const edgeContact = "+1-555-0100\r\n\u2028# INJECTED_UNICODE_MARKER\\";
+
+  const clinicEdge = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "edge-clinic",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+  const coachingEdge = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "edge-coaching",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+  const dukaanEdge = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "edge-dukaan",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+
+  for (const [label, src] of [
+    ["clinic-box", clinicEdge["backend/main.py"]],
+    ["coaching-box", coachingEdge["backend/main.py"]],
+    ["dukaan-box", dukaanEdge["backend/server.js"]],
+  ]) {
+    assert.equal(src.includes("\u2028"), false, `${label} must escape U+2028`);
+    assert.equal(src.includes("\u2029"), false, `${label} must escape U+2029`);
+    assert.equal(/^# INJECTED_UNICODE_MARKER/m.test(src), false, `${label} must keep marker inside string`);
+  }
+
+  // Non-string inputs should be coerced safely via String(...)
+  const numericPack = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "numeric-clinic",
+    brandName: 12345,
+    contact: 5550100,
+  });
+  assert.match(numericPack["backend/main.py"], /"brand": "12345"/);
+  assert.match(numericPack["backend/main.py"], /Contact: 5550100\./);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-edge-"));
+  const server = createStudioServer(tmpDir);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const postGenerate = async (body) => {
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: baseUrl,
+          "X-DevStack-CSRF": csrfToken,
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+
+    const clinicResp = await postGenerate({
+      pack: "clinic-box",
+      projectName: "test-clinic",
+      brandName: "CarePlus\n# INJECTED_BRAND_MARKER",
+      contact: "+1-555-0100\n# INJECTED_CONTACT_MARKER",
+      writeToDisk: false,
+    });
+    assert.equal(clinicResp.status, 200);
+    const pySrc = clinicResp.data.files["backend/main.py"];
+    assert.equal(/^# INJECTED_BRAND_MARKER/m.test(pySrc), false);
+    assert.equal(/^# INJECTED_CONTACT_MARKER/m.test(pySrc), false);
+
+    const dukaanResp = await postGenerate({
+      pack: "dukaan-box",
+      projectName: "test-dukaan",
+      brandName: "ApnaDukaan\n// INJECTED_JS_MARKER",
+      contact: "+1-555-0100",
+      writeToDisk: false,
+    });
+    assert.equal(dukaanResp.status, 200);
+    const jsSrc = dukaanResp.data.files["backend/server.js"];
+    assert.equal(/^\/\/ INJECTED_JS_MARKER/m.test(jsSrc), false);
+
+    const nonStringResp = await postGenerate({
+      pack: "coaching-box",
+      projectName: "test-coaching",
+      brandName: 9001,
+      contact: 5550199,
+      writeToDisk: false,
+    });
+    assert.equal(nonStringResp.status, 200);
+    const coachingPySrc = nonStringResp.data.files["backend/main.py"];
+
+    const filesToCheck = {
+      clinicPy: path.join(tmpDir, "clinic_main.py"),
+      clinicEdgePy: path.join(tmpDir, "clinic_edge_main.py"),
+      coachingEdgePy: path.join(tmpDir, "coaching_edge_main.py"),
+      coachingNumPy: path.join(tmpDir, "coaching_num_main.py"),
+      dukaanJs: path.join(tmpDir, "dukaan_server.mjs"),
+      dukaanEdgeJs: path.join(tmpDir, "dukaan_edge_server.mjs"),
+    };
+    await fs.writeFile(filesToCheck.clinicPy, pySrc, "utf8");
+    await fs.writeFile(filesToCheck.clinicEdgePy, clinicEdge["backend/main.py"], "utf8");
+    await fs.writeFile(filesToCheck.coachingEdgePy, coachingEdge["backend/main.py"], "utf8");
+    await fs.writeFile(filesToCheck.coachingNumPy, coachingPySrc, "utf8");
+    await fs.writeFile(filesToCheck.dukaanJs, jsSrc, "utf8");
+    await fs.writeFile(filesToCheck.dukaanEdgeJs, dukaanEdge["backend/server.js"], "utf8");
+
+    await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanJs]);
+    await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanEdgeJs]);
+    await execFileAsync("python3", [
+      "-c",
+      "import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding='utf-8').read(), filename=p)\n",
+      filesToCheck.clinicPy,
+      filesToCheck.clinicEdgePy,
+      filesToCheck.coachingEdgePy,
+      filesToCheck.coachingNumPy,
+    ]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("universal-ai and dukaan-box frontends use createElement and textContent without innerHTML", () => {
   const aiFiles = generateStackFiles({
     projectName: "safe-ai-chat",
