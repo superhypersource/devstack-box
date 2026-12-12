@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { generateStackFiles } from "./generators.js";
+import { assertNoSymlinkEscape, assertPathWithinAllowedRoots } from "./path-guard.js";
 import { resolveTimeoutMs, runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_CLONE_TIMEOUT_MS = 60_000;
@@ -351,6 +352,14 @@ export function analyzeManifests({
 export async function scanRepository(targetPath, options = {}) {
   const cloneUrl = resolveGitHubCloneUrl(targetPath);
   if (cloneUrl) {
+    if (options.requireRemoteOptIn === true && options.allowRemoteClone !== true) {
+      const err = new Error(
+        "Remote GitHub scanning/cloning requires explicit opt-in (allowRemoteClone: true)."
+      );
+      err.code = "REMOTE_CLONE_DENIED";
+      throw err;
+    }
+
     const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
     const generateStackFilesFn = options.generateStackFilesFn || generateStackFiles;
     const shouldTryHttp = Boolean(options.fetchFn) || !options.cloneFn;
@@ -384,6 +393,14 @@ export async function scanRepository(targetPath, options = {}) {
       }
     }
 
+    if (!options.cloneFn && options.allowRemoteClone !== true) {
+      const err = new Error(
+        "Remote GitHub clone is disabled by default. Pass allowRemoteClone: true to enable cloning."
+      );
+      err.code = "REMOTE_CLONE_DENIED";
+      throw err;
+    }
+
     const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
     const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
     try {
@@ -407,19 +424,42 @@ export async function scanRepository(targetPath, options = {}) {
 }
 
 async function scanLocalDirectory(targetPath, options = {}) {
-  const resolved = path.resolve(targetPath);
+  let resolved;
+  if (Array.isArray(options.allowedRoots) && options.allowedRoots.length > 0) {
+    const checked = await assertPathWithinAllowedRoots(targetPath, options.allowedRoots, {
+      allowEqual: true,
+    });
+    resolved = checked.resolvedPath;
+  } else {
+    resolved = path.resolve(targetPath);
+  }
+
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isDirectory()) {
     throw new Error(`Directory not found: "${resolved}"`);
   }
 
   const textEntries = await Promise.all(
-    TEXT_MANIFEST_PATHS.map(async (relPath) => [relPath, await readIfExists(path.join(resolved, relPath))])
+    TEXT_MANIFEST_PATHS.map(async (relPath) => {
+      const { realTarget } = await assertNoSymlinkEscape(resolved, relPath, {
+        allowEqual: false,
+        rejectTargetSymlink: false,
+        label: relPath,
+      });
+      return [relPath, await readIfExists(realTarget)];
+    })
   );
   const manifests = Object.fromEntries(textEntries);
 
   const [hasDockerCompose, hasDevContainer, hasEnvExample] = await Promise.all(
-    EXISTENCE_MANIFEST_PATHS.map((relPath) => exists(path.join(resolved, relPath)))
+    EXISTENCE_MANIFEST_PATHS.map(async (relPath) => {
+      const { realTarget } = await assertNoSymlinkEscape(resolved, relPath, {
+        allowEqual: false,
+        rejectTargetSymlink: false,
+        label: relPath,
+      });
+      return exists(realTarget);
+    })
   );
 
   const projectName =
