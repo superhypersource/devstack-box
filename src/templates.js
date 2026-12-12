@@ -366,9 +366,9 @@ WORKDIR /app
 COPY go.mod ./
 RUN go mod download || true
 COPY . .
-RUN go build -o server .
+RUN go build -o /usr/local/bin/server .
 EXPOSE 8080
-CMD ["./server"]
+CMD ["/usr/local/bin/server"]
 `,
     "backend/go.mod": `module ${projectName.replace(/[^a-zA-Z0-9_-]/g, "")}-backend
 
