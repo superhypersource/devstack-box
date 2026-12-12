@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { generateStackFiles } from "./generators.js";
+import { resolveTimeoutMs, runBoundedCommand } from "./subprocess.js";
 
-const execFileAsync = promisify(execFile);
+const DEFAULT_CLONE_TIMEOUT_MS = 60_000;
 
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
@@ -22,8 +21,20 @@ export function resolveGitHubCloneUrl(target) {
   return null;
 }
 
-async function defaultCloneRepo(cloneUrl, destDir) {
-  await execFileAsync("git", ["clone", "--depth", "1", cloneUrl, destDir]);
+export async function defaultCloneRepo(cloneUrl, destDir, options = {}) {
+  const timeoutMs = resolveTimeoutMs(
+    options.cloneTimeoutMs ?? options.timeoutMs,
+    "DEVSTACK_CLONE_TIMEOUT_MS",
+    DEFAULT_CLONE_TIMEOUT_MS,
+  );
+  await runBoundedCommand("git", ["clone", "--depth", "1", cloneUrl, destDir], {
+    timeoutMs,
+    killGraceMs: options.killGraceMs,
+    env: {
+      GIT_TERMINAL_PROMPT: "0",
+      ...(options.env || {}),
+    },
+  });
 }
 
 async function readIfExists(filePath) {
@@ -180,7 +191,7 @@ export async function scanRepository(targetPath, options = {}) {
   const cloneUrl = resolveGitHubCloneUrl(targetPath);
   if (cloneUrl) {
     const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
-    const cloneFn = options.cloneFn || defaultCloneRepo;
+    const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
       const localResult = await scanLocalDirectory(tmpCloneDir);
@@ -255,6 +266,7 @@ async function scanLocalDirectory(targetPath) {
 
   const hasDockerCompose = await exists(path.join(resolved, "docker-compose.yml"));
   const hasDevContainer = await exists(path.join(resolved, ".devcontainer/devcontainer.json"));
+  const hasEnvExample = await exists(path.join(resolved, ".env.example"));
 
   const projectName = path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
 
@@ -281,7 +293,7 @@ async function scanLocalDirectory(targetPath) {
     path: resolved,
     detected: effectiveStack,
     signals,
-    existing: { hasDockerCompose, hasDevContainer },
+    existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     possibilities,
     generatedFiles,
   };
