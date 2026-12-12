@@ -9,7 +9,7 @@ export class FileConflictError extends Error {
   constructor(targetDir, conflicts, plan = []) {
     const fileList = conflicts.join(", ");
     super(
-      `Refusing to overwrite existing file${conflicts.length === 1 ? "" : "s"} in "${targetDir}": ${fileList}. Pass --force to overwrite.`
+      `Refusing to overwrite existing file${conflicts.length === 1 ? "" : "s"} in "${targetDir}": ${fileList}. Pass --force to overwrite.`,
     );
     this.name = "FileConflictError";
     this.code = "FILE_CONFLICTS";

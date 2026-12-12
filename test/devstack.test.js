@@ -1,17 +1,18 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn } from "node:child_process";
+import test from "node:test";
 import { promisify } from "node:util";
 
-import { PRESETS, STACK_OPTIONS, findOption } from "../src/catalog.js";
-import { generateStackFiles } from "../src/generators.js";
-import { OLLAMA_HTTP_TIMEOUT_SECONDS } from "../src/templates.js";
+import { findOption, PRESETS, STACK_OPTIONS } from "../src/catalog.js";
 import { parseArgs } from "../src/cli.js";
+import { generateStackFiles } from "../src/generators.js";
+import { handleMcpMessage } from "../src/mcp.js";
+import { generateBusinessPackFiles } from "../src/packs.js";
 import { planStackFromIdea } from "../src/planner.js";
 import {
   checkComposeConfig,
@@ -20,11 +21,10 @@ import {
   formatPreflightReport,
   runPreflightChecks,
 } from "../src/preflight.js";
+import { FileConflictError, planFileWrites, safeWriteFiles } from "../src/safe-writer.js";
 import { parseGitHubRepo, resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
-import { generateBusinessPackFiles } from "../src/packs.js";
-import { handleMcpMessage } from "../src/mcp.js";
-import { FileConflictError, planFileWrites, safeWriteFiles } from "../src/safe-writer.js";
+import { OLLAMA_HTTP_TIMEOUT_SECONDS } from "../src/templates.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve("bin/devstack.js");
@@ -58,16 +58,13 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
   assert.match(compose, /ollama_data:/);
   assert.match(
     compose,
-    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/,
   );
-  assert.match(
-    compose,
-    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
-  );
+  assert.match(compose, /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/);
   assert.ok(
     compose.includes(
-      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
-    )
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
+    ),
   );
 });
 
@@ -82,12 +79,12 @@ test("generateStackFiles emits database healthchecks, Redis AOF persistence, and
   const pgCompose = pgStack["docker-compose.yml"];
   assert.ok(
     pgCompose.includes(
-      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
-    )
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
+    ),
   );
   assert.match(
     pgCompose,
-    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/,
   );
 
   const mongoStack = generateStackFiles({
@@ -98,15 +95,15 @@ test("generateStackFiles emits database healthchecks, Redis AOF persistence, and
     ai: "langchain-api",
   });
   const mongoCompose = mongoStack["docker-compose.yml"];
-  assert.match(mongoCompose, /mongodb:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD", "mongosh", "--quiet", "--eval", "db\.adminCommand\('ping'\)\.ok"\]/);
   assert.match(
     mongoCompose,
-    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+    /mongodb:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD", "mongosh", "--quiet", "--eval", "db\.adminCommand\('ping'\)\.ok"\]/,
   );
   assert.match(
     mongoCompose,
-    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/,
   );
+  assert.match(mongoCompose, /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/);
 
   const redisStack = generateStackFiles({
     projectName: "redis-app",
@@ -118,14 +115,14 @@ test("generateStackFiles emits database healthchecks, Redis AOF persistence, and
   const redisCompose = redisStack["docker-compose.yml"];
   assert.ok(
     redisCompose.includes(
-      'command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]'
-    )
+      'command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+    ),
   );
-  assert.match(redisCompose, /redis:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD-SHELL", 'REDISCLI_AUTH="\$\$REDIS_PASSWORD" redis-cli ping \| grep PONG'\]/);
   assert.match(
     redisCompose,
-    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy/
+    /redis:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD-SHELL", 'REDISCLI_AUTH="\$\$REDIS_PASSWORD" redis-cli ping \| grep PONG'\]/,
   );
+  assert.match(redisCompose, /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy/);
 });
 
 test("generateStackFiles builds AI LangChain microservice when selected", () => {
@@ -153,7 +150,7 @@ test("generateStackFiles rejects empty selection and invalid project names", () 
         database: "none",
         ai: "none",
       }),
-    /Select at least one component/
+    /Select at least one component/,
   );
 
   assert.throws(
@@ -162,7 +159,7 @@ test("generateStackFiles rejects empty selection and invalid project names", () 
         projectName: "bad name!",
         frontend: "bootstrap",
       }),
-    /Invalid project name/
+    /Invalid project name/,
   );
 });
 
@@ -224,7 +221,7 @@ test("CLI --list and --preset generate runnable project on disk", async () => {
         "sample-project",
         "--out",
         tmpDir,
-      ])
+      ]),
     );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -290,7 +287,7 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
         name: "store-api",
         dependencies: { express: "^4.21.0", pg: "^8.12.0" },
       }),
-      "utf8"
+      "utf8",
     );
 
     const scan = await scanRepository(tmpRepo);
@@ -299,12 +296,7 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
     assert.ok(scan.possibilities.some((p) => p.includes("Admin Dashboard")));
     assert.ok(scan.generatedFiles["docker-compose.yml"].includes("postgres:"));
 
-    const cliRes = await execFileAsync(process.execPath, [
-      CLI_PATH,
-      "--scan",
-      tmpRepo,
-      "--write",
-    ]);
+    const cliRes = await execFileAsync(process.execPath, [CLI_PATH, "--scan", tmpRepo, "--write"]);
     assert.match(cliRes.stdout, /Possibility Engine Suggestions:/);
     assert.match(cliRes.stdout, /Wrote: docker-compose\.yml/);
 
@@ -371,7 +363,7 @@ test("Browser Studio HTTP server serves UI and JSON APIs", async () => {
     assert.ok(generated.writtenTo.endsWith("studio-app"));
     const composeOnDisk = await fs.readFile(
       path.join(tmpOut, "studio-app", "docker-compose.yml"),
-      "utf8"
+      "utf8",
     );
     assert.match(composeOnDisk, /postgres:/);
   } finally {
@@ -478,7 +470,7 @@ test("Browser Studio enforces Host, Origin, Content-Type, CSRF token, and body s
         (res) => {
           res.resume();
           res.on("end", () => resolve(res.statusCode));
-        }
+        },
       );
       req.on("error", reject);
       req.end();
@@ -659,11 +651,11 @@ test("Business-in-a-Box packs support white-label branding and CLI --pack", asyn
 test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () => {
   assert.equal(
     resolveGitHubCloneUrl("superhypersource/repostitch"),
-    "https://github.com/superhypersource/repostitch.git"
+    "https://github.com/superhypersource/repostitch.git",
   );
   assert.equal(
     resolveGitHubCloneUrl("https://github.com/superhypersource/devstack-box"),
-    "https://github.com/superhypersource/devstack-box"
+    "https://github.com/superhypersource/devstack-box",
   );
   assert.equal(resolveGitHubCloneUrl("./local-folder"), null);
 
@@ -672,7 +664,7 @@ test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () =
       await fs.writeFile(
         path.join(destDir, "requirements.txt"),
         "fastapi\nuvicorn\nchromadb\n",
-        "utf8"
+        "utf8",
       );
     },
   });
@@ -692,12 +684,9 @@ test("devstack-box MCP server handles initialize, ping, notifications, errors, t
 
   assert.equal(
     await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }),
-    null
+    null,
   );
-  assert.equal(
-    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }),
-    null
-  );
+  assert.equal(await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }), null);
 
   const nonObjectRes = await handleMcpMessage(null);
   assert.equal(nonObjectRes.error.code, -32600);
@@ -734,14 +723,14 @@ test("devstack-box MCP server handles initialize, ping, notifications, errors, t
 });
 
 test("parseGitHubRepo parses owner and repo from resolved GitHub clone URLs", () => {
-  assert.deepEqual(
-    parseGitHubRepo("https://github.com/superhypersource/devstack-box.git"),
-    { owner: "superhypersource", repo: "devstack-box" }
-  );
-  assert.deepEqual(
-    parseGitHubRepo("https://github.com/superhypersource/devstack-box"),
-    { owner: "superhypersource", repo: "devstack-box" }
-  );
+  assert.deepEqual(parseGitHubRepo("https://github.com/superhypersource/devstack-box.git"), {
+    owner: "superhypersource",
+    repo: "devstack-box",
+  });
+  assert.deepEqual(parseGitHubRepo("https://github.com/superhypersource/devstack-box"), {
+    owner: "superhypersource",
+    repo: "devstack-box",
+  });
   assert.equal(parseGitHubRepo("./local-folder"), null);
 });
 
@@ -756,7 +745,12 @@ test("scanRepository fetches GitHub metadata and 12 manifests over HTTP without 
   };
 
   const mockFetch = async (url, init = {}) => {
-    requests.push({ url, method: init.method || "GET", headers: init.headers || {}, signal: init.signal });
+    requests.push({
+      url,
+      method: init.method || "GET",
+      headers: init.headers || {},
+      signal: init.signal,
+    });
 
     if (url === "https://api.github.com/repos/acme/web-stack") {
       return {
@@ -796,7 +790,11 @@ test("scanRepository fetches GitHub metadata and 12 manifests over HTTP without 
 
     assert.equal(cloneCalled, false, "cloneFn must not be called when HTTP fetch succeeds");
     assert.equal(mkdtempCalled, false, "no temp clone directory should be created on HTTP success");
-    assert.equal(requests.length, 13, "expected 1 metadata request + 9 GET + 3 HEAD manifest requests");
+    assert.equal(
+      requests.length,
+      13,
+      "expected 1 metadata request + 9 GET + 3 HEAD manifest requests",
+    );
 
     const metaReq = requests[0];
     assert.equal(metaReq.url, "https://api.github.com/repos/acme/web-stack");
@@ -808,14 +806,11 @@ test("scanRepository fetches GitHub metadata and 12 manifests over HTTP without 
     const headReqs = requests.slice(1).filter((r) => r.method === "HEAD");
     assert.equal(getReqs.length, 9);
     assert.equal(headReqs.length, 3);
-    assert.deepEqual(
-      headReqs.map((r) => r.url).sort(),
-      [
-        "https://raw.githubusercontent.com/acme/web-stack/main/.devcontainer/devcontainer.json",
-        "https://raw.githubusercontent.com/acme/web-stack/main/.env.example",
-        "https://raw.githubusercontent.com/acme/web-stack/main/docker-compose.yml",
-      ]
-    );
+    assert.deepEqual(headReqs.map((r) => r.url).sort(), [
+      "https://raw.githubusercontent.com/acme/web-stack/main/.devcontainer/devcontainer.json",
+      "https://raw.githubusercontent.com/acme/web-stack/main/.env.example",
+      "https://raw.githubusercontent.com/acme/web-stack/main/docker-compose.yml",
+    ]);
     for (const req of requests) {
       assert.ok(req.signal instanceof AbortSignal);
     }
@@ -921,7 +916,11 @@ test("regression: generateStackFiles runs only once per GitHub scan on HTTP and 
   });
 
   assert.equal(fallbackCloneCalls, 1);
-  assert.equal(fallbackGenCalls, 1, "generateStackFiles must execute exactly once on clone fallback scan");
+  assert.equal(
+    fallbackGenCalls,
+    1,
+    "generateStackFiles must execute exactly once on clone fallback scan",
+  );
   assert.equal(fallbackScan.detected.projectName, "fallback-gen");
   assert.equal(fallbackScan.detected.backend, "gin");
 });
@@ -1012,7 +1011,11 @@ test("business packs handle trailing backslashes, Unicode line separators, non-s
   ]) {
     assert.equal(src.includes("\u2028"), false, `${label} must escape U+2028`);
     assert.equal(src.includes("\u2029"), false, `${label} must escape U+2029`);
-    assert.equal(/^# INJECTED_UNICODE_MARKER/m.test(src), false, `${label} must keep marker inside string`);
+    assert.equal(
+      /^# INJECTED_UNICODE_MARKER/m.test(src),
+      false,
+      `${label} must keep marker inside string`,
+    );
   }
 
   // Non-string inputs should be coerced safely via String(...)
@@ -1126,7 +1129,10 @@ test("universal-ai and dukaan-box frontends use createElement and textContent wi
     ["dukaan-box", dukaanFiles["frontend/index.html"]],
   ]) {
     assert.equal(html.includes("innerHTML"), false, `${label} must not use innerHTML`);
-    assert.ok(html.includes("document.createElement"), `${label} should use document.createElement`);
+    assert.ok(
+      html.includes("document.createElement"),
+      `${label} should use document.createElement`,
+    );
     assert.ok(html.includes("textContent"), `${label} should use textContent`);
   }
 });
@@ -1147,7 +1153,7 @@ test("dukaan-box backend enforces explicit CORS allowlist and strict product val
     await fs.writeFile(
       path.join(tmpDir, "package.json"),
       JSON.stringify({ type: "module" }),
-      "utf8"
+      "utf8",
     );
     await fs.mkdir(path.join(tmpDir, "node_modules/express"), { recursive: true });
     await fs.mkdir(path.join(tmpDir, "node_modules/cors"), { recursive: true });
@@ -1155,7 +1161,7 @@ test("dukaan-box backend enforces explicit CORS allowlist and strict product val
     await fs.writeFile(
       path.join(tmpDir, "node_modules/express/package.json"),
       JSON.stringify({ name: "express", type: "module", main: "index.js" }),
-      "utf8"
+      "utf8",
     );
     await fs.writeFile(
       path.join(tmpDir, "node_modules/express/index.js"),
@@ -1170,13 +1176,13 @@ export default function express() {
 }
 express.json = () => "json-mw";
 `,
-      "utf8"
+      "utf8",
     );
 
     await fs.writeFile(
       path.join(tmpDir, "node_modules/cors/package.json"),
       JSON.stringify({ name: "cors", type: "module", main: "index.js" }),
-      "utf8"
+      "utf8",
     );
     await fs.writeFile(
       path.join(tmpDir, "node_modules/cors/index.js"),
@@ -1186,7 +1192,7 @@ export default function cors(opts) {
   return { type: "cors", opts };
 }
 `,
-      "utf8"
+      "utf8",
     );
 
     await fs.writeFile(path.join(tmpDir, "server.js"), serverCode, "utf8");
@@ -1275,7 +1281,9 @@ test("docker-compose.yml binds DB and AI ports to 127.0.0.1, requires credential
   assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:${MONGODB_PORT:-27017}:27017"'));
   assert.ok(mongoChroma["docker-compose.yml"].includes('"127.0.0.1:${CHROMADB_PORT:-8001}:8000"'));
   assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:${REDIS_PORT:-6379}:6379"'));
-  assert.ok(redisLangchain["docker-compose.yml"].includes('"127.0.0.1:${AI_SERVICE_PORT:-8100}:8100"'));
+  assert.ok(
+    redisLangchain["docker-compose.yml"].includes('"127.0.0.1:${AI_SERVICE_PORT:-8100}:8100"'),
+  );
 
   // No hardcoded devpass defaults
   assert.equal(pgOllama["docker-compose.yml"].includes("devpass"), false);
@@ -1306,7 +1314,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     await fs.writeFile(
       path.join(scanDir, "package.json"),
       JSON.stringify({ name: "sample-api", dependencies: { express: "^4.19.0", pg: "^8.11.0" } }),
-      "utf8"
+      "utf8",
     );
 
     const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
@@ -1420,7 +1428,11 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     assert.equal(responses[2].id, 3);
     const tools = responses[2].result.tools;
     for (const tool of tools) {
-      assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
+      assert.equal(
+        tool.inputSchema.additionalProperties,
+        false,
+        `${tool.name} must forbid additionalProperties`,
+      );
     }
     const genStackTool = tools.find((t) => t.name === "devstack_generate_stack");
     assert.ok(Array.isArray(genStackTool.inputSchema.properties.frontend.enum));
@@ -1517,7 +1529,7 @@ test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS w
     assert.equal(
       generatorsSource.includes(hardcodedImage),
       false,
-      `src/generators.js must not hardcode ${hardcodedImage}`
+      `src/generators.js must not hardcode ${hardcodedImage}`,
     );
   }
 
@@ -1536,7 +1548,7 @@ test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS w
     assert.ok(compose.includes(`image: ${db.image}`), `Expected image ${db.image} for ${db.id}`);
     assert.ok(
       compose.includes(expectedPortMapping),
-      `Expected port mapping ${expectedPortMapping} for ${db.id}`
+      `Expected port mapping ${expectedPortMapping} for ${db.id}`,
     );
   }
 
@@ -1555,7 +1567,7 @@ test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS w
     assert.ok(compose.includes(`image: ${ai.image}`), `Expected image ${ai.image} for ${ai.id}`);
     assert.ok(
       compose.includes(expectedPortMapping),
-      `Expected port mapping ${expectedPortMapping} for ${ai.id}`
+      `Expected port mapping ${expectedPortMapping} for ${ai.id}`,
     );
   }
 
@@ -1611,18 +1623,25 @@ test("universal-ai, clinic-box, and coaching-box share canonical FastAPI Ollama 
     assert.ok(mainPy.includes("CORSMiddleware"), `${label} should configure CORSMiddleware`);
     assert.ok(
       mainPy.includes('OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")'),
-      `${label} should define OLLAMA_BASE_URL default`
+      `${label} should define OLLAMA_BASE_URL default`,
     );
     assert.ok(
       mainPy.includes('OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")'),
-      `${label} should define OLLAMA_MODEL default`
+      `${label} should define OLLAMA_MODEL default`,
     );
-    assert.ok(mainPy.includes('f"{OLLAMA_BASE_URL}/api/generate"'), `${label} should proxy /api/generate`);
+    assert.ok(
+      mainPy.includes('f"{OLLAMA_BASE_URL}/api/generate"'),
+      `${label} should proxy /api/generate`,
+    );
     assert.ok(
       mainPy.includes(expectedTimeoutSnippet),
-      `${label} should use canonical timeout ${expectedTimeoutSnippet}`
+      `${label} should use canonical timeout ${expectedTimeoutSnippet}`,
     );
-    assert.equal(mainPy.includes("timeout=45.0"), false, `${label} must not use drifted 45.0s timeout`);
+    assert.equal(
+      mainPy.includes("timeout=45.0"),
+      false,
+      `${label} must not use drifted 45.0s timeout`,
+    );
   }
 
   // Distinct domain endpoints remain intact
@@ -1654,30 +1673,40 @@ test("universal-ai, clinic-box, and coaching-box share canonical FastAPI Ollama 
 test("Business Packs emit hardened PostgreSQL DDL with DATE, TIMESTAMPTZ, CHECK constraints, indexes, and versioned migrations", () => {
   const clinic = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-test" });
   const dukaan = generateBusinessPackFiles({ packId: "dukaan-box", projectName: "dukaan-test" });
-  const coaching = generateBusinessPackFiles({ packId: "coaching-box", projectName: "coaching-test" });
+  const coaching = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "coaching-test",
+  });
 
   for (const [packId, files] of [
     ["clinic-box", clinic],
     ["dukaan-box", dukaan],
     ["coaching-box", coaching],
   ]) {
-    assert.equal(files["db/init.sql"], undefined, `${packId} should not emit unversioned db/init.sql`);
-    assert.ok(files["db/migrations/001_initial.sql"], `${packId} must emit db/migrations/001_initial.sql`);
+    assert.equal(
+      files["db/init.sql"],
+      undefined,
+      `${packId} should not emit unversioned db/init.sql`,
+    );
+    assert.ok(
+      files["db/migrations/001_initial.sql"],
+      `${packId} must emit db/migrations/001_initial.sql`,
+    );
     assert.ok(files["db/migrate.sh"], `${packId} must emit db/migrate.sh`);
     assert.match(
       files["db/migrations/001_initial.sql"],
       /TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/,
-      `${packId} must use TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+      `${packId} must use TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
     );
     assert.match(
       files["db/migrations/001_initial.sql"],
       /CHECK\s*\(/,
-      `${packId} must include CHECK constraints`
+      `${packId} must include CHECK constraints`,
     );
     assert.match(
       files["db/migrations/001_initial.sql"],
       /CREATE INDEX IF NOT EXISTS/,
-      `${packId} must include CREATE INDEX statements`
+      `${packId} must include CREATE INDEX statements`,
     );
   }
 
@@ -1694,7 +1723,10 @@ test("Business Packs emit hardened PostgreSQL DDL with DATE, TIMESTAMPTZ, CHECK 
   assert.match(dukaanSql, /name\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
   assert.match(dukaanSql, /sku\s+TEXT\s+UNIQUE\s+NOT NULL\s+CHECK\s*\(/);
   assert.match(dukaanSql, /stock\s+INTEGER\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(stock >= 0\)/);
-  assert.match(dukaanSql, /price\s+NUMERIC\(10,\s*2\)\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(price >= 0\)/);
+  assert.match(
+    dukaanSql,
+    /price\s+NUMERIC\(10,\s*2\)\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(price >= 0\)/,
+  );
   assert.match(dukaanSql, /ON products\s*\(stock\)\s+WHERE stock <= 5/);
 
   // coaching-box specifics
@@ -1718,7 +1750,7 @@ test("generateStackFiles emits db/migrate.sh, db/migrations/, Compose mounts, an
     assert.ok(files["db/migrate.sh"], `postgres + ${backend} must emit db/migrate.sh`);
     assert.ok(
       files["db/migrations/001_initial.sql"],
-      `postgres + ${backend} must emit starter db/migrations/001_initial.sql`
+      `postgres + ${backend} must emit starter db/migrations/001_initial.sql`,
     );
 
     const runner = files["db/migrate.sh"];
@@ -1794,27 +1826,24 @@ test("Node.js services isolate /app/node_modules with anonymous volumes while bo
   // tailwind + express both get anonymous /app/node_modules alongside host bind mounts
   assert.match(
     tailwindExpress["docker-compose.yml"],
-    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/,
   );
   assert.match(
     tailwindExpress["docker-compose.yml"],
-    /backend:[\s\S]*?volumes:\s*\n\s+- \.\/backend:\/app\s*\n\s+- \/app\/node_modules/
+    /backend:[\s\S]*?volumes:\s*\n\s+- \.\/backend:\/app\s*\n\s+- \/app\/node_modules/,
   );
 
   // nextjs gets anonymous /app/node_modules; fastapi does not
   assert.match(
     nextFastapi["docker-compose.yml"],
-    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/,
   );
-  assert.doesNotMatch(
-    nextFastapi["docker-compose.yml"],
-    /backend:[\s\S]*?- \/app\/node_modules/
-  );
+  assert.doesNotMatch(nextFastapi["docker-compose.yml"], /backend:[\s\S]*?- \/app\/node_modules/);
 
   // bootstrap keeps read-only nginx mount; neither bootstrap nor gin gets /app/node_modules
   assert.match(
     bootstrapGin["docker-compose.yml"],
-    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/usr\/share\/nginx\/html:ro/
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/usr\/share\/nginx\/html:ro/,
   );
   assert.equal(bootstrapGin["docker-compose.yml"].includes("/app/node_modules"), false);
 });
@@ -1850,7 +1879,7 @@ test("generateStackFiles creates .dockerignore in every active buildable service
     for (const pattern of ["node_modules", ".next", ".venv", "__pycache__", ".git", ".env"]) {
       assert.ok(
         content.includes(pattern),
-        `Expected ${serviceDir}/.dockerignore to exclude ${pattern}`
+        `Expected ${serviceDir}/.dockerignore to exclude ${pattern}`,
       );
     }
   }
@@ -1901,23 +1930,23 @@ test("database and AI dependency services define healthchecks and gate depends_o
   // Healthchecked dependencies use condition: service_healthy
   assert.match(
     mongoChroma["docker-compose.yml"],
-    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/,
   );
   assert.match(
     redisOllama["docker-compose.yml"],
-    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
+    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/,
   );
 
   // Mixed healthchecked (postgres) + non-healthchecked (ai-service) dependencies
   assert.match(
     pgLangchain["docker-compose.yml"],
-    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/,
   );
 
   // Frontend depending on non-healthchecked backend uses condition: service_started
   assert.match(
     pgLangchain["docker-compose.yml"],
-    /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+    /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/,
   );
 });
 
@@ -1956,7 +1985,11 @@ test("preflight checks Docker, Compose, TCP port conflicts, and Compose config v
       if (args[0] === "compose" && args[1] === "version") return { stdout: "2.30.0\n", stderr: "" };
       return { stdout: "", stderr: "" };
     },
-    checkPortFn: async (port) => ({ available: true, code: null, detail: `Port ${port} is available.` }),
+    checkPortFn: async (port) => ({
+      available: true,
+      code: null,
+      detail: `Port ${port} is available.`,
+    }),
   });
   assert.equal(passReport.ok, true);
   assert.equal(passReport.docker.ok, true);
@@ -1972,7 +2005,11 @@ test("preflight checks Docker, Compose, TCP port conflicts, and Compose config v
       err.stderr = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
       throw err;
     },
-    checkPortFn: async (port) => ({ available: false, code: "EADDRINUSE", detail: `Port ${port} is already in use.` }),
+    checkPortFn: async (port) => ({
+      available: false,
+      code: "EADDRINUSE",
+      detail: `Port ${port} is already in use.`,
+    }),
   });
   assert.equal(failReport.ok, false);
   assert.equal(failReport.docker.ok, false);
@@ -2008,13 +2045,14 @@ test("preflight checks Docker, Compose, TCP port conflicts, and Compose config v
         ["backend", 8202, "BACKEND_PORT"],
         ["postgres", 5532, "POSTGRES_PORT"],
         ["ollama", 11534, "OLLAMA_PORT"],
-      ]
+      ],
     );
 
     const missingEnvCheck = await checkComposeConfig(tmpProject, {
       execFn: async () => {
         const err = new Error("missing env");
-        err.stderr = "required variable POSTGRES_PASSWORD is missing a value: Set POSTGRES_PASSWORD in .env";
+        err.stderr =
+          "required variable POSTGRES_PASSWORD is missing a value: Set POSTGRES_PASSWORD in .env";
         throw err;
       },
     });
@@ -2063,7 +2101,7 @@ test("docker-compose.yml emits ${VAR:-default} host ports and propagates port ov
   assert.match(overridden[".env.example"], /^OLLAMA_PORT=11435$/m);
   assert.deepEqual(
     JSON.parse(overridden[".devcontainer/devcontainer.json"]).forwardPorts,
-    [3001, 8010, 11435]
+    [3001, 8010, 11435],
   );
   assert.match(overridden["README.md"], /http:\/\/localhost:3001/);
   assert.match(overridden["README.md"], /http:\/\/localhost:8010\/health/);
@@ -2083,7 +2121,7 @@ test("docker-compose.yml emits ${VAR:-default} host ports and propagates port ov
   assert.match(clinic["docker-compose.yml"], /"\$\{BACKEND_PORT:-8020\}:8000"/);
   assert.deepEqual(
     JSON.parse(clinic[".devcontainer/devcontainer.json"]).forwardPorts,
-    [3010, 8020, 5433, 11436]
+    [3010, 8020, 5433, 11436],
   );
 
   const dukaan = generateBusinessPackFiles({
@@ -2111,7 +2149,7 @@ test("docker-compose.yml emits ${VAR:-default} host ports and propagates port ov
         frontend: "bootstrap",
         ports: { frontend: 70000 },
       }),
-    /Invalid frontend port/
+    /Invalid frontend port/,
   );
 });
 
@@ -2244,7 +2282,7 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
     assert.equal(postReport.ok, true);
     assert.deepEqual(
       postReport.ports.map((p) => p.port),
-      [3001, 8010, 11435]
+      [3001, 8010, 11435],
     );
     assert.equal(lastPreflightInput.selection.ports.backend, 8010);
 
@@ -2300,7 +2338,7 @@ test("safe-writer classifies create, overwrite, and unchanged and blocks partial
     // Default write throws FileConflictError before writing any new file
     await assert.rejects(
       safeWriteFiles(tmpDir, files),
-      (err) => err instanceof FileConflictError && err.conflicts.includes("custom.yml")
+      (err) => err instanceof FileConflictError && err.conflicts.includes("custom.yml"),
     );
     assert.equal(await fs.readFile(path.join(tmpDir, "custom.yml"), "utf8"), "custom: true\n");
     await assert.rejects(fs.access(path.join(tmpDir, "nested/new.txt")));
@@ -2326,7 +2364,7 @@ test("CLI --scan warns on existing container files, blocks --write without --for
     await fs.writeFile(
       path.join(tmpRepo, "package.json"),
       JSON.stringify({ name: "my-api", dependencies: { express: "^4.21.0" } }),
-      "utf8"
+      "utf8",
     );
     const sentinel = "# hand-tuned compose\nversion: '3.9'\n";
     await fs.writeFile(path.join(tmpRepo, "docker-compose.yml"), sentinel, "utf8");
@@ -2343,7 +2381,7 @@ test("CLI --scan warns on existing container files, blocks --write without --for
         assert.notEqual(err.code, 0);
         assert.match(err.stderr, /docker-compose\.yml/);
         return true;
-      }
+      },
     );
     assert.equal(await fs.readFile(path.join(tmpRepo, "docker-compose.yml"), "utf8"), sentinel);
     await assert.rejects(fs.access(path.join(tmpRepo, ".devcontainer/devcontainer.json")));
@@ -2376,7 +2414,7 @@ test("CLI --dry-run previews create and overwrite actions without modifying disk
     await fs.writeFile(
       path.join(scanRepo, "package.json"),
       JSON.stringify({ name: "dry-api", dependencies: { express: "^4.21.0" } }),
-      "utf8"
+      "utf8",
     );
     await fs.writeFile(path.join(scanRepo, "docker-compose.yml"), "# custom\n", "utf8");
 
@@ -2390,7 +2428,10 @@ test("CLI --dry-run previews create and overwrite actions without modifying disk
     ]);
     assert.match(scanDry.stdout, /\[overwrite\] docker-compose\.yml/);
     assert.match(scanDry.stdout, /\[create\] \.devcontainer\/devcontainer\.json/);
-    assert.equal(await fs.readFile(path.join(scanRepo, "docker-compose.yml"), "utf8"), "# custom\n");
+    assert.equal(
+      await fs.readFile(path.join(scanRepo, "docker-compose.yml"), "utf8"),
+      "# custom\n",
+    );
     await assert.rejects(fs.access(path.join(scanRepo, ".devcontainer/devcontainer.json")));
 
     // 2. --pack --dry-run
@@ -2504,7 +2545,7 @@ test("Browser Studio POST /api/generate returns 409 with conflicts array until f
     assert.match(updatedCompose, /devstack-net/);
     const devcontainer = await fs.readFile(
       path.join(existingDir, ".devcontainer/devcontainer.json"),
-      "utf8"
+      "utf8",
     );
     assert.match(devcontainer, /conflict-app/);
   } finally {
@@ -2551,8 +2592,15 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     });
     assert.equal(stackRes.status, 200);
     const stackData = await stackRes.json();
-    assert.ok(stackData.files["backend/main.go"], "Expected Go Gin backend, not clinic-box FastAPI");
-    assert.equal(stackData.files["db/init.sql"], undefined, "Must not include clinic-box SQL overlay");
+    assert.ok(
+      stackData.files["backend/main.go"],
+      "Expected Go Gin backend, not clinic-box FastAPI",
+    );
+    assert.equal(
+      stackData.files["db/init.sql"],
+      undefined,
+      "Must not include clinic-box SQL overlay",
+    );
     assert.match(stackData.files["docker-compose.yml"], /redis:/);
 
     // 3. mode: "pack" applies brandName and contact to generated pack files

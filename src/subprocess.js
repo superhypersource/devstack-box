@@ -30,7 +30,9 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
   );
   const killGraceMs = resolveTimeoutMs(options.killGraceMs, undefined, DEFAULT_KILL_GRACE_MS);
   const maxBuffer =
-    typeof options.maxBuffer === "number" && Number.isFinite(options.maxBuffer) && options.maxBuffer > 0
+    typeof options.maxBuffer === "number" &&
+    Number.isFinite(options.maxBuffer) &&
+    options.maxBuffer > 0
       ? Math.floor(options.maxBuffer)
       : DEFAULT_MAX_BUFFER;
 
@@ -152,7 +154,9 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
       }
 
       if (bufferExceeded) {
-        const err = new Error(`Command output exceeded ${maxBuffer} bytes: ${cmd} ${args.join(" ")}`);
+        const err = new Error(
+          `Command output exceeded ${maxBuffer} bytes: ${cmd} ${args.join(" ")}`,
+        );
         err.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
         err.killed = true;
         err.signal = signal || "SIGTERM";

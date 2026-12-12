@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { STACK_OPTIONS, findOption } from "./catalog.js";
+import { findOption, STACK_OPTIONS } from "./catalog.js";
 import { runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -24,9 +24,14 @@ function summarizeError(err) {
 /**
  * Check whether the Docker CLI is installed and the Docker daemon is reachable.
  */
-export async function checkDockerDaemon({ execFn = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function checkDockerDaemon({
+  execFn = defaultExec,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
   try {
-    const { stdout } = await execFn("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs });
+    const { stdout } = await execFn("docker", ["info", "--format", "{{.ServerVersion}}"], {
+      timeoutMs,
+    });
     const version = String(stdout || "").trim() || "reachable";
     return {
       id: "docker",
@@ -63,7 +68,10 @@ export async function checkDockerDaemon({ execFn = defaultExec, timeoutMs = DEFA
 /**
  * Check whether `docker compose` (Compose v2 plugin) is available.
  */
-export async function checkDockerCompose({ execFn = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function checkDockerCompose({
+  execFn = defaultExec,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
   try {
     const { stdout } = await execFn("docker", ["compose", "version", "--short"], { timeoutMs });
     const version = String(stdout || "").trim() || "available";
@@ -109,7 +117,11 @@ export async function defaultCheckPort(port, host = "127.0.0.1") {
 
     server.once("error", (err) => {
       if (err.code === "EADDRINUSE") {
-        resolve({ available: false, code: "EADDRINUSE", detail: `Port ${port} is already in use.` });
+        resolve({
+          available: false,
+          code: "EADDRINUSE",
+          detail: `Port ${port} is already in use.`,
+        });
         return;
       }
       if (err.code === "EACCES") {
@@ -152,7 +164,10 @@ function normalizePortEntry(entry) {
 /**
  * Check TCP availability for a single host port entry.
  */
-export async function checkPortAvailability(entry, { host = "127.0.0.1", checkPortFn = defaultCheckPort } = {}) {
+export async function checkPortAvailability(
+  entry,
+  { host = "127.0.0.1", checkPortFn = defaultCheckPort } = {},
+) {
   const { port, label, envVar } = normalizePortEntry(entry);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return {
@@ -241,17 +256,17 @@ export function extractComposePorts(composeYaml, envValues = {}) {
     }
     if (!inServices) continue;
 
-    const serviceMatch = line.match(/^  ([a-zA-Z0-9_-]+):\s*$/);
+    const serviceMatch = line.match(/^ {2}([a-zA-Z0-9_-]+):\s*$/);
     if (serviceMatch) {
       currentService = serviceMatch[1];
       inPorts = false;
       continue;
     }
-    if (/^    ports:\s*$/.test(line)) {
+    if (/^ {4}ports:\s*$/.test(line)) {
       inPorts = true;
       continue;
     }
-    if (/^    [a-zA-Z0-9_-]+:/.test(line)) {
+    if (/^ {4}[a-zA-Z0-9_-]+:/.test(line)) {
       inPorts = false;
       continue;
     }
@@ -278,7 +293,8 @@ export function extractComposePorts(composeYaml, envValues = {}) {
     if (varMatch) {
       envVar = varMatch[1];
       const overrideVal = envValues[envVar];
-      resolvedPort = overrideVal !== undefined && overrideVal !== "" ? Number(overrideVal) : Number(varMatch[2]);
+      resolvedPort =
+        overrideVal !== undefined && overrideVal !== "" ? Number(overrideVal) : Number(varMatch[2]);
     } else if (/^\d+$/.test(hostExpr)) {
       resolvedPort = Number(hostExpr);
     }
@@ -300,7 +316,7 @@ export function extractComposePorts(composeYaml, envValues = {}) {
  */
 export async function checkComposeConfig(
   projectDir,
-  { execFn = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {}
+  { execFn = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
 ) {
   const resolvedDir = path.resolve(projectDir);
   const candidates = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
@@ -449,7 +465,7 @@ export async function runPreflightChecks(options = {}) {
       try {
         const composeContent = await fs.readFile(
           path.join(path.resolve(projectDir), composeConfig.file),
-          "utf8"
+          "utf8",
         );
         let envValues = {};
         try {
@@ -473,7 +489,7 @@ export async function runPreflightChecks(options = {}) {
   }
 
   const portResults = await Promise.all(
-    targetPorts.map((entry) => checkPortAvailability(entry, { checkPortFn }))
+    targetPorts.map((entry) => checkPortAvailability(entry, { checkPortFn })),
   );
 
   const checks = [dockerCheck, composeCheck];

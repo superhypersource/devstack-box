@@ -2,8 +2,8 @@ import { createInterface } from "node:readline";
 import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import {
-  DEFAULT_MCP_REQUEST_TIMEOUT_MS,
   createMcpLifecycle,
+  DEFAULT_MCP_REQUEST_TIMEOUT_MS,
   resolvePositiveTimeoutMs,
 } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
@@ -135,7 +135,7 @@ function validateToolArguments(tool, args) {
   const required = schema.required ?? [];
 
   for (const field of required) {
-    if (!Object.prototype.hasOwnProperty.call(args, field) || args[field] === undefined) {
+    if (!Object.hasOwn(args, field) || args[field] === undefined) {
       return `Missing required argument "${field}"`;
     }
   }
@@ -204,7 +204,7 @@ export async function handleMcpMessage(raw) {
     return err(null, -32600, "Invalid Request");
   }
 
-  const hasId = Object.prototype.hasOwnProperty.call(raw, "id");
+  const hasId = Object.hasOwn(raw, "id");
   if (raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
     const id = hasId && isValidRequestId(raw.id) ? raw.id : null;
     return err(id, -32600, "Invalid JSON-RPC 2.0 request");
@@ -295,7 +295,7 @@ export async function startMcpStdioServer(options = {}) {
   const registerSignals = options.registerSignals ?? true;
   const requestTimeoutMs = resolvePositiveTimeoutMs(
     options.requestTimeoutMs ?? process.env.DEVSTACK_MCP_REQUEST_TIMEOUT_MS,
-    DEFAULT_MCP_REQUEST_TIMEOUT_MS
+    DEFAULT_MCP_REQUEST_TIMEOUT_MS,
   );
   const handleMessage =
     typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
@@ -337,7 +337,7 @@ export async function startMcpStdioServer(options = {}) {
         typeof parsed === "object" &&
         parsed !== null &&
         !Array.isArray(parsed) &&
-        Object.prototype.hasOwnProperty.call(parsed, "id");
+        Object.hasOwn(parsed, "id");
       const requestId = hasId && isValidRequestId(parsed.id) ? parsed.id : null;
 
       let reply;
@@ -347,7 +347,7 @@ export async function startMcpStdioServer(options = {}) {
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             const timeoutErr = new Error(
-              `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
+              `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`,
             );
             timeoutErr.code = "MCP_REQUEST_TIMEOUT";
             reject(timeoutErr);
@@ -363,7 +363,9 @@ export async function startMcpStdioServer(options = {}) {
         reply = await requestPromise;
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        stderr.write(`[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`);
+        stderr.write(
+          `[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`,
+        );
         reply = err(requestId, -32603, message);
       }
 

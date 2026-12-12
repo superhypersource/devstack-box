@@ -6,12 +6,37 @@
 const FRONTEND_RULES = [
   {
     id: "nextjs",
-    keywords: ["ecommerce", "e-commerce", "shop", "store", "saas", "dashboard", "admin", "portal", "auth", "upi", "payment"],
+    keywords: [
+      "ecommerce",
+      "e-commerce",
+      "shop",
+      "store",
+      "saas",
+      "dashboard",
+      "admin",
+      "portal",
+      "auth",
+      "upi",
+      "payment",
+    ],
     reason: "Next.js chosen for full-featured React pages, routing, and dashboard/e-commerce UI.",
   },
   {
     id: "tailwind",
-    keywords: ["ai", "chat", "bot", "rag", "advisor", "doctor", "farm", "tutor", "lab", "modern", "custom", "assistant"],
+    keywords: [
+      "ai",
+      "chat",
+      "bot",
+      "rag",
+      "advisor",
+      "doctor",
+      "farm",
+      "tutor",
+      "lab",
+      "modern",
+      "custom",
+      "assistant",
+    ],
     reason: "Tailwind CSS chosen for a clean, lightweight custom AI/chat interface.",
   },
   {
@@ -24,17 +49,51 @@ const FRONTEND_RULES = [
 const BACKEND_RULES = [
   {
     id: "gin",
-    keywords: ["microservice", "high speed", "high-speed", "golang", "go ", "latency", "gateway", "webhook"],
+    keywords: [
+      "microservice",
+      "high speed",
+      "high-speed",
+      "golang",
+      "go ",
+      "latency",
+      "gateway",
+      "webhook",
+    ],
     reason: "Go + Gin chosen for low-latency compiled API performance.",
   },
   {
     id: "fastapi",
-    keywords: ["ai", "ml", "rag", "llm", "chatbot", "python", "data", "advisor", "pdf", "agent", "tutor", "fastapi"],
+    keywords: [
+      "ai",
+      "ml",
+      "rag",
+      "llm",
+      "chatbot",
+      "python",
+      "data",
+      "advisor",
+      "pdf",
+      "agent",
+      "tutor",
+      "fastapi",
+    ],
     reason: "Python + FastAPI chosen for fast async APIs and native AI/LLM ecosystem support.",
   },
   {
     id: "express",
-    keywords: ["node", "express", "javascript", "mern", "realtime", "chat", "api", "backend", "ecommerce", "e-commerce", "app"],
+    keywords: [
+      "node",
+      "express",
+      "javascript",
+      "mern",
+      "realtime",
+      "chat",
+      "api",
+      "backend",
+      "ecommerce",
+      "e-commerce",
+      "app",
+    ],
     reason: "Node.js + Express chosen for rapid JavaScript REST API development.",
   },
 ];
@@ -52,7 +111,21 @@ const DATABASE_RULES = [
   },
   {
     id: "postgres",
-    keywords: ["sql", "postgres", "ecommerce", "e-commerce", "payment", "upi", "bank", "user", "order", "inventory", "saas", "database", "db"],
+    keywords: [
+      "sql",
+      "postgres",
+      "ecommerce",
+      "e-commerce",
+      "payment",
+      "upi",
+      "bank",
+      "user",
+      "order",
+      "inventory",
+      "saas",
+      "database",
+      "db",
+    ],
     reason: "PostgreSQL 16 chosen for reliable relational data and transactions.",
   },
 ];
@@ -65,12 +138,34 @@ const AI_RULES = [
   },
   {
     id: "ollama",
-    keywords: ["offline", "local", "private", "privacy", "hindi", "doctor", "farm", "llama", "gemma", "ollama", "twin"],
+    keywords: [
+      "offline",
+      "local",
+      "private",
+      "privacy",
+      "hindi",
+      "doctor",
+      "farm",
+      "llama",
+      "gemma",
+      "ollama",
+      "twin",
+    ],
     reason: "Ollama chosen to run open-source LLMs locally and privately inside a container.",
   },
   {
     id: "langchain-api",
-    keywords: ["agent", "langchain", "gemini", "openai", "chatbot", "ai", "assistant", "advisor", "tutor"],
+    keywords: [
+      "agent",
+      "langchain",
+      "gemini",
+      "openai",
+      "chatbot",
+      "ai",
+      "assistant",
+      "advisor",
+      "tutor",
+    ],
     reason: "AI Agent Microservice (FastAPI + LangChain) chosen for LLM orchestration.",
   },
 ];
@@ -90,7 +185,11 @@ function slugifyIdeaName(idea) {
     .replace(/[^a-z0-9\s]/g, " ")
     .trim()
     .split(/\s+/)
-    .filter((w) => w.length > 2 && !["mujhe", "chahiye", "jisme", "mein", "for", "with", "and", "the", "app"].includes(w))
+    .filter(
+      (w) =>
+        w.length > 2 &&
+        !["mujhe", "chahiye", "jisme", "mein", "for", "with", "and", "the", "app"].includes(w),
+    )
     .slice(0, 3);
   return words.length > 0 ? `${words.join("-")}-stack` : "idea-devstack";
 }
@@ -104,28 +203,30 @@ export function planStackFromIdea(idea, explicitName) {
     throw new Error("Please provide a non-empty project idea description.");
   }
 
-  const isApiOnly = /\b(only api|backend only|microservice|rest api|sirf api|sirf backend)\b/.test(normalized);
+  const isApiOnly = /\b(only api|backend only|microservice|rest api|sirf api|sirf backend)\b/.test(
+    normalized,
+  );
   const frontend = isApiOnly
     ? { id: "none", reason: "No frontend container needed for an API-only service." }
     : matchRule(
         normalized,
         FRONTEND_RULES,
         "tailwind",
-        "Tailwind CSS chosen as a flexible default frontend."
+        "Tailwind CSS chosen as a flexible default frontend.",
       );
 
   const backend = matchRule(
     normalized,
     BACKEND_RULES,
     "fastapi",
-    "FastAPI chosen as a modern, general-purpose backend API."
+    "FastAPI chosen as a modern, general-purpose backend API.",
   );
 
   const database = matchRule(
     normalized,
     DATABASE_RULES,
     "postgres",
-    "PostgreSQL 16 chosen as a reliable default database."
+    "PostgreSQL 16 chosen as a reliable default database.",
   );
 
   const needsAi = AI_RULES.some((rule) => rule.keywords.some((kw) => normalized.includes(kw)));

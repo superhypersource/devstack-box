@@ -8,13 +8,7 @@ function generateSecret() {
 
 const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
 
-const HEALTHCHECKED_SERVICES = new Set([
-  "postgres",
-  "mongodb",
-  "redis",
-  "ollama",
-  "chromadb",
-]);
+const HEALTHCHECKED_SERVICES = new Set(["postgres", "mongodb", "redis", "ollama", "chromadb"]);
 
 const DOCKERIGNORE_CONTENT = [
   "node_modules/",
@@ -54,10 +48,10 @@ export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts 
   const aiOverride = parsePortOverride(overrides.ai, "ai");
 
   return {
-    frontend: frontend.id !== "none" ? frontendOverride ?? frontend.port : null,
-    backend: backend.id !== "none" ? backendOverride ?? backend.port : null,
-    database: database.id !== "none" ? databaseOverride ?? database.port : null,
-    ai: ai.id !== "none" ? aiOverride ?? ai.port : null,
+    frontend: frontend.id !== "none" ? (frontendOverride ?? frontend.port) : null,
+    backend: backend.id !== "none" ? (backendOverride ?? backend.port) : null,
+    database: database.id !== "none" ? (databaseOverride ?? database.port) : null,
+    ai: ai.id !== "none" ? (aiOverride ?? ai.port) : null,
   };
 }
 
@@ -139,12 +133,7 @@ const DB_COMPOSE_SPECS = {
 const AI_COMPOSE_SPECS = {
   ollama: {
     volumes: ["ollama_data:/root/.ollama"],
-    healthcheck: [
-      'test: ["CMD", "ollama", "list"]',
-      "interval: 10s",
-      "timeout: 5s",
-      "retries: 5",
-    ],
+    healthcheck: ['test: ["CMD", "ollama", "list"]', "interval: 10s", "timeout: 5s", "retries: 5"],
     volume: "  ollama_data:",
     buildEnvLines: (meta) => [
       `OLLAMA_BASE_URL=http://ollama:${meta.containerPort}`,
@@ -270,9 +259,7 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      const condition = HEALTHCHECKED_SERVICES.has(dep)
-        ? "service_healthy"
-        : "service_started";
+      const condition = HEALTHCHECKED_SERVICES.has(dep) ? "service_healthy" : "service_started";
       lines.push(`      ${dep}:`, `        condition: ${condition}`);
     }
   }
@@ -287,7 +274,11 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id], ports.database);
+    const dbSpec = buildCatalogComposeService(
+      database,
+      DB_COMPOSE_SPECS[database.id],
+      ports.database,
+    );
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
@@ -308,7 +299,7 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   if (ai.id === "ollama") {
     backendEnv.push(
       `OLLAMA_BASE_URL: \${OLLAMA_BASE_URL:-http://ollama:${ai.containerPort}}`,
-      "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}"
+      "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}",
     );
   } else if (ai.id === "chromadb") {
     backendEnv.push(`CHROMA_URL: \${CHROMA_URL:-http://chromadb:${ai.containerPort}}`);
@@ -316,7 +307,14 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
 
   if (backend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("backend", "backend", backend, backendDeps, backendEnv, ports.backend).join("\n")
+      buildComposeService(
+        "backend",
+        "backend",
+        backend,
+        backendDeps,
+        backendEnv,
+        ports.backend,
+      ).join("\n"),
     );
     envLines.unshift(`BACKEND_PORT=${ports.backend}`, `PORT=${backend.containerPort}`);
   }
@@ -324,7 +322,9 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const frontendDeps = backend.id !== "none" ? ["backend"] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
-      buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join("\n")
+      buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join(
+        "\n",
+      ),
     );
     envLines.unshift(`FRONTEND_PORT=${ports.frontend}`);
   }
@@ -346,7 +346,8 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
 
   return {
     composeYaml: composeSections.join("\n") + "\n",
-    envExample: (envLines.length > 0 ? envLines : ["# Add environment variables here"]).join("\n") + "\n",
+    envExample:
+      (envLines.length > 0 ? envLines : ["# Add environment variables here"]).join("\n") + "\n",
   };
 }
 
@@ -393,7 +394,7 @@ function buildPostgresMigrationRunner() {
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-MIGRATIONS_DIR="\${MIGRATIONS_DIR:-\$SCRIPT_DIR/migrations}"
+MIGRATIONS_DIR="\${MIGRATIONS_DIR:-$SCRIPT_DIR/migrations}"
 
 if [ ! -d "$MIGRATIONS_DIR" ]; then
   echo "Migrations directory not found: $MIGRATIONS_DIR" >&2
@@ -523,7 +524,7 @@ export function generateStackFiles(rawConfig) {
   const projectName = (rawConfig.projectName || "my-devstack").trim();
   if (!/^[a-zA-Z0-9_-]+$/.test(projectName)) {
     throw new Error(
-      `Invalid project name "${projectName}". Use only letters, numbers, hyphens, and underscores.`
+      `Invalid project name "${projectName}". Use only letters, numbers, hyphens, and underscores.`,
     );
   }
 

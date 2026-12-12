@@ -1,10 +1,10 @@
 import path from "node:path";
-import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
+import readline from "node:readline/promises";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
-import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
 import { formatDryRunPlan, safeWriteFiles } from "./safe-writer.js";
@@ -173,7 +173,9 @@ async function runInteractiveWizard(baseArgs) {
       const ideaText = (await rl.question("Describe your app idea: ")).trim();
       const plan = planStackFromIdea(ideaText, nameInput || baseArgs.name);
       console.log("\nPlanned Stack:");
-      plan.rationale.forEach((r) => console.log(`  * ${r}`));
+      for (const r of plan.rationale) {
+        console.log(`  * ${r}`);
+      }
       return plan;
     }
 
@@ -230,7 +232,7 @@ export async function runCli(argv) {
       const preset = PRESETS[args.preset];
       if (!preset) {
         throw new Error(
-          `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`
+          `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`,
         );
       }
       selection = { ...preset, ports };
@@ -275,25 +277,33 @@ export async function runCli(argv) {
     console.log("Detected Stack:", JSON.stringify(result.detected));
     if (result.signals.length > 0) {
       console.log("Signals:");
-      result.signals.forEach((s) => console.log(`  - ${s}`));
+      for (const s of result.signals) {
+        console.log(`  - ${s}`);
+      }
     }
     console.log("\nPossibility Engine Suggestions:");
-    result.possibilities.forEach((p) => console.log(`  * ${p}`));
+    for (const p of result.possibilities) {
+      console.log(`  * ${p}`);
+    }
 
     const existingContainerFiles = [];
     if (result.existing?.hasDockerCompose) existingContainerFiles.push("docker-compose.yml");
-    if (result.existing?.hasDevContainer) existingContainerFiles.push(".devcontainer/devcontainer.json");
+    if (result.existing?.hasDevContainer)
+      existingContainerFiles.push(".devcontainer/devcontainer.json");
     if (result.existing?.hasEnvExample) existingContainerFiles.push(".env.example");
     if (existingContainerFiles.length > 0) {
       console.log("\nWarning: Existing container files detected:");
-      existingContainerFiles.forEach((file) =>
-        console.log(`  ! ${file} (will block --write unless --force is passed)`)
-      );
+      for (const file of existingContainerFiles) {
+        console.log(`  ! ${file} (will block --write unless --force is passed)`);
+      }
     }
 
     if (args.write || args.dryRun) {
       if (result.sourceType === "github") {
-        const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
+        const dest = path.join(
+          path.resolve(args.out || process.cwd()),
+          result.detected.projectName,
+        );
         const outcome = await writeGeneratedFiles(dest, result.generatedFiles, {
           force: args.force,
           dryRun: args.dryRun,
@@ -330,7 +340,9 @@ export async function runCli(argv) {
         }
       }
     } else {
-      console.log("\nRun with --write to write docker-compose.yml and .devcontainer (or --dry-run to preview).");
+      console.log(
+        "\nRun with --write to write docker-compose.yml and .devcontainer (or --dry-run to preview).",
+      );
     }
     return;
   }
@@ -356,7 +368,9 @@ export async function runCli(argv) {
       printDryRun(`pack "${args.pack}"`, targetDir, outcome.plan);
       return;
     }
-    console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${outcome.written.length} files)`);
+    console.log(
+      `\nCreated Business Pack "${args.pack}" at ${targetDir} (${outcome.written.length} files)`,
+    );
     console.log("\nNext steps:");
     console.log(`  cd ${projectName}`);
     console.log("  cp .env.example .env");
@@ -366,7 +380,7 @@ export async function runCli(argv) {
 
   let selection;
   const hasStackFlags = Boolean(
-    args.idea || args.preset || args.frontend || args.backend || args.db || args.ai
+    args.idea || args.preset || args.frontend || args.backend || args.db || args.ai,
   );
 
   if (args.idea) {
@@ -386,7 +400,7 @@ export async function runCli(argv) {
     const preset = PRESETS[args.preset];
     if (!preset) {
       throw new Error(
-        `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`
+        `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`,
       );
     }
     selection = {

@@ -16,7 +16,10 @@ export function resolvePositiveTimeoutMs(value, fallbackMs) {
   return fallbackMs;
 }
 
-export function formatServerBindError(err, { host = "127.0.0.1", port, serviceName = "devstack-studio" } = {}) {
+export function formatServerBindError(
+  err,
+  { host = "127.0.0.1", port, serviceName = "devstack-studio" } = {},
+) {
   const target = port !== undefined ? `http://${host}:${port}` : host;
   if (err && typeof err === "object") {
     if (err.code === "EADDRINUSE") {
@@ -39,7 +42,7 @@ export function createHttpLifecycle(server, options = {}) {
   const serviceName = options.serviceName || "devstack-studio";
   const shutdownTimeoutMs = resolvePositiveTimeoutMs(
     options.shutdownTimeoutMs ?? process.env.DEVSTACK_SHUTDOWN_TIMEOUT_MS,
-    DEFAULT_SHUTDOWN_TIMEOUT_MS
+    DEFAULT_SHUTDOWN_TIMEOUT_MS,
   );
   const signals = options.signals || ["SIGINT", "SIGTERM"];
   const processRef = options.processRef || process;
@@ -68,7 +71,9 @@ export function createHttpLifecycle(server, options = {}) {
 
     draining = true;
     detachSignals();
-    stderr.write(`[${serviceName}] Received ${reason}; draining connections (timeout: ${shutdownTimeoutMs}ms)...\n`);
+    stderr.write(
+      `[${serviceName}] Received ${reason}; draining connections (timeout: ${shutdownTimeoutMs}ms)...\n`,
+    );
 
     shutdownPromise = new Promise((resolve) => {
       let settled = false;
@@ -79,7 +84,9 @@ export function createHttpLifecycle(server, options = {}) {
         settled = true;
         clearTimeout(timer);
         if (err && err.code !== "ERR_SERVER_NOT_RUNNING") {
-          stderr.write(`[${serviceName}] Error during server close: ${err.message || String(err)}\n`);
+          stderr.write(
+            `[${serviceName}] Error during server close: ${err.message || String(err)}\n`,
+          );
         }
         const result = { reason, forced, error: err || null };
         if (typeof onShutdownComplete === "function") {
@@ -91,7 +98,7 @@ export function createHttpLifecycle(server, options = {}) {
       const timer = setTimeout(() => {
         forced = true;
         stderr.write(
-          `[${serviceName}] Shutdown deadline (${shutdownTimeoutMs}ms) reached; forcing remaining connections closed.\n`
+          `[${serviceName}] Shutdown deadline (${shutdownTimeoutMs}ms) reached; forcing remaining connections closed.\n`,
         );
         if (typeof server.closeAllConnections === "function") {
           server.closeAllConnections();
@@ -150,7 +157,7 @@ export function createMcpLifecycle(options = {}) {
   const serviceName = options.serviceName || "devstack-mcp";
   const shutdownTimeoutMs = resolvePositiveTimeoutMs(
     options.shutdownTimeoutMs ?? process.env.DEVSTACK_SHUTDOWN_TIMEOUT_MS,
-    DEFAULT_SHUTDOWN_TIMEOUT_MS
+    DEFAULT_SHUTDOWN_TIMEOUT_MS,
   );
   const signals = options.signals || ["SIGINT", "SIGTERM"];
   const processRef = options.processRef || process;
@@ -181,7 +188,9 @@ export function createMcpLifecycle(options = {}) {
 
     shuttingDown = true;
     detachSignals();
-    stderr.write(`[${serviceName}] Received ${reason}; shutting down MCP stdio server (timeout: ${shutdownTimeoutMs}ms)...\n`);
+    stderr.write(
+      `[${serviceName}] Received ${reason}; shutting down MCP stdio server (timeout: ${shutdownTimeoutMs}ms)...\n`,
+    );
 
     if (rl && typeof rl.close === "function") {
       rl.close();
@@ -201,7 +210,7 @@ export function createMcpLifecycle(options = {}) {
       const timer = setTimeout(() => {
         forced = true;
         stderr.write(
-          `[${serviceName}] MCP shutdown deadline (${shutdownTimeoutMs}ms) reached; forcing teardown.\n`
+          `[${serviceName}] MCP shutdown deadline (${shutdownTimeoutMs}ms) reached; forcing teardown.\n`,
         );
         if (typeof onForceShutdown === "function") {
           onForceShutdown();
@@ -212,7 +221,8 @@ export function createMcpLifecycle(options = {}) {
         timer.unref();
       }
 
-      const drainPromise = typeof waitForDrain === "function" ? Promise.resolve(waitForDrain()) : Promise.resolve();
+      const drainPromise =
+        typeof waitForDrain === "function" ? Promise.resolve(waitForDrain()) : Promise.resolve();
       drainPromise.then(finish, finish);
     });
 

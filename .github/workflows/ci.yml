@@ -18,13 +18,39 @@ jobs:
   verify:
     uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
     with:
-      node-version: '22'
-      install-command: ''
-      cache-npm: false
-      test-command: 'npm test'
-      extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
+      node-version: "22"
+      install-command: "npm ci"
+      cache-npm: true
+      test-command: "npm test"
+      extra-verify-command: "node ./bin/devstack.js --help > /dev/null"
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
     with:
-      run-npm-audit: false
+      run-npm-audit: true
+
+  lint-and-secrets:
+    name: Lint, format, and secret check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Biome lint
+        run: npm run lint
+
+      - name: Biome format check
+        run: npm run format:check
+
+      - name: Secret check
+        run: npm run secret-check
