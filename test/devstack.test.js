@@ -600,7 +600,8 @@ test("Browser Studio sandboxes disk writes under defaultOutDir and protects non-
     assert.equal(blockedBody.code, "DIR_NOT_EMPTY");
     assert.equal(await fs.readFile(sentinelFile, "utf8"), "# DO NOT OVERWRITE\n");
 
-    // 6. Explicit overwrite: true succeeds
+    // 6. Explicit overwrite: true requires server-issued confirmToken
+    assert.equal(typeof blockedBody.confirmToken, "string");
     const confirmedOverwrite = await fetch(`${baseUrl}/api/generate`, {
       method: "POST",
       headers: authHeaders,
@@ -610,6 +611,7 @@ test("Browser Studio sandboxes disk writes under defaultOutDir and protects non-
         backend: "express",
         writeToDisk: true,
         overwrite: true,
+        confirmToken: blockedBody.confirmToken,
       }),
     });
     assert.equal(confirmedOverwrite.status, 200);
@@ -1311,6 +1313,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
 
     const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, DEVSTACK_SCAN_ROOTS: scanDir },
     });
 
     let stdout = "";
@@ -2289,7 +2292,7 @@ test("safe-writer classifies create, overwrite, and unchanged and blocks partial
       { path: "custom.yml", action: "overwrite" },
       { path: "nested/new.txt", action: "create" },
     ]);
-    assert.deepEqual(planned.conflicts, ["same.txt", "custom.yml"]);
+    assert.deepEqual(planned.conflicts, ["custom.yml"]);
 
     // Dry-run writes nothing
     const dryRes = await safeWriteFiles(tmpDir, files, { dryRun: true });
@@ -2485,7 +2488,8 @@ test("Browser Studio POST /api/generate returns 409 with conflicts array until f
     assert.equal(await fs.readFile(path.join(existingDir, "docker-compose.yml"), "utf8"), sentinel);
     await assert.rejects(fs.access(path.join(existingDir, ".devcontainer/devcontainer.json")));
 
-    // 2. With force: true -> HTTP 200 and files written
+    // 2. With force: true and server-issued confirmToken -> HTTP 200 and files written
+    assert.equal(typeof conflictBody.confirmToken, "string");
     const forceRes = await fetch(`${baseUrl}/api/generate`, {
       method: "POST",
       headers: authHeaders,
@@ -2497,6 +2501,7 @@ test("Browser Studio POST /api/generate returns 409 with conflicts array until f
         ai: "none",
         writeToDisk: true,
         force: true,
+        confirmToken: conflictBody.confirmToken,
       }),
     });
     assert.equal(forceRes.status, 200);
@@ -2610,6 +2615,371 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
       }),
     });
     assert.equal(missingPackRes.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("safeWriteFiles is idempotent on unchanged files without --force and blocks symlink escapes", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-safe-symlink-"));
+  const targetDir = path.join(tmpRoot, "project");
+  const outsideDir = path.join(tmpRoot, "outside");
+  await fs.mkdir(targetDir, { recursive: true });
+  await fs.mkdir(outsideDir, { recursive: true });
+
+  try {
+    const files = {
+      "docker-compose.yml": "services:\n  web:\n    image: nginx\n",
+      "nested/app.txt": "hello world\n",
+    };
+
+    // First write creates all files
+    const first = await safeWriteFiles(targetDir, files);
+    assert.deepEqual(first.written, ["docker-compose.yml", "nested/app.txt"]);
+
+    // Identical re-run without force succeeds with zero conflicts
+    const second = await safeWriteFiles(targetDir, files);
+    assert.deepEqual(second.conflicts, []);
+    assert.deepEqual(second.written, []);
+    assert.deepEqual(
+      second.plan.map((p) => p.action),
+      ["unchanged", "unchanged"]
+    );
+
+    // Symlinked parent directory escaping root is blocked
+    await fs.symlink(outsideDir, path.join(targetDir, "linked-dir"));
+    await assert.rejects(
+      safeWriteFiles(targetDir, { "linked-dir/escape.txt": "nope" }, { force: true }),
+      (err) => err.code === "SYMLINK_ESCAPE"
+    );
+    await assert.rejects(fs.access(path.join(outsideDir, "escape.txt")));
+
+    // Symlinked target file escaping root is blocked
+    const outsideFile = path.join(outsideDir, "secret.txt");
+    await fs.writeFile(outsideFile, "original\n", "utf8");
+    await fs.symlink(outsideFile, path.join(targetDir, "linked-file.txt"));
+    await assert.rejects(
+      safeWriteFiles(targetDir, { "linked-file.txt": "tampered" }, { force: true }),
+      (err) => err.code === "SYMLINK_ESCAPE"
+    );
+    assert.equal(await fs.readFile(outsideFile, "utf8"), "original\n");
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/scan, devstack_scan_repo, and scanRepository enforce scan roots and allowRemoteClone opt-in", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-scan-guard-"));
+  const allowedDir = path.join(tmpRoot, "allowed");
+  const insideProject = path.join(allowedDir, "my-app");
+  const outsideProject = path.join(tmpRoot, "outside-app");
+  await fs.mkdir(insideProject, { recursive: true });
+  await fs.mkdir(outsideProject, { recursive: true });
+  await fs.writeFile(
+    path.join(insideProject, "package.json"),
+    JSON.stringify({ name: "my-app", dependencies: { express: "^4.21.0" } }),
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(outsideProject, "package.json"),
+    JSON.stringify({ name: "outside-app", dependencies: { express: "^4.21.0" } }),
+    "utf8"
+  );
+
+  // Direct scanRepository refuses defaultCloneRepo fallback when allowRemoteClone is not true
+  await assert.rejects(
+    scanRepository("acme/private-repo", {
+      fetchFn: async () => ({ status: 403, ok: false }),
+    }),
+    (err) => err.code === "REMOTE_CLONE_DENIED"
+  );
+
+  const server = createStudioServer(allowedDir);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // Studio POST /api/scan allows paths inside allowed root
+    const okScan = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: insideProject }),
+    });
+    assert.equal(okScan.status, 200);
+    const okData = await okScan.json();
+    assert.equal(okData.detected.backend, "express");
+
+    // Studio POST /api/scan rejects paths outside allowed root
+    const outsideScan = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: outsideProject }),
+    });
+    assert.equal(outsideScan.status, 403);
+    const outsideBody = await outsideScan.json();
+    assert.equal(outsideBody.code, "SCAN_ROOT_DENIED");
+
+    // Studio POST /api/scan rejects GitHub slug/URL without allowRemoteClone: true
+    const remoteDenied = await fetch(`${baseUrl}/api/scan`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: "superhypersource/devstack-box" }),
+    });
+    assert.equal(remoteDenied.status, 403);
+    const remoteDeniedBody = await remoteDenied.json();
+    assert.equal(remoteDeniedBody.code, "REMOTE_CLONE_DENIED");
+
+    // MCP devstack_scan_repo rejects outside root and unapproved GitHub repo
+    const mcpOutside = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "scan-outside",
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: outsideProject } },
+      },
+      { allowedScanRoots: [allowedDir] }
+    );
+    assert.equal(mcpOutside.result.isError, true);
+    assert.match(mcpOutside.result.content[0].text, /outside the allowed scan root/i);
+
+    const mcpRemoteDenied = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "scan-remote",
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: "https://github.com/acme/demo" } },
+      },
+      { allowedScanRoots: [allowedDir] }
+    );
+    assert.equal(mcpRemoteDenied.result.isError, true);
+    assert.match(mcpRemoteDenied.result.content[0].text, /allowRemoteClone/i);
+
+    const mcpInside = await handleMcpMessage(
+      {
+        jsonrpc: "2.0",
+        id: "scan-inside",
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: insideProject } },
+      },
+      { allowedScanRoots: [allowedDir] }
+    );
+    assert.equal(mcpInside.result.isError, false);
+    const mcpInsideData = JSON.parse(mcpInside.result.content[0].text);
+    assert.equal(mcpInsideData.detected.backend, "express");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("GET and POST /api/preflight reject >16 ports with 400 and runPreflightChecks bounds concurrency", async () => {
+  const seventeenPorts = Array.from({ length: 17 }, (_, i) => 4000 + i);
+  const sixteenPorts = Array.from({ length: 16 }, (_, i) => 4000 + i);
+
+  // Direct runPreflightChecks rejects >16 ports
+  await assert.rejects(
+    runPreflightChecks({
+      ports: seventeenPorts,
+      execFn: async () => ({ stdout: "27.0.0\n", stderr: "" }),
+      checkPortFn: async () => ({ available: true, code: null, detail: "ok" }),
+    }),
+    (err) => err.code === "PORT_LIMIT_EXCEEDED"
+  );
+
+  // Direct runPreflightChecks probes with bounded concurrency
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const boundedReport = await runPreflightChecks({
+    ports: sixteenPorts,
+    concurrency: 4,
+    execFn: async () => ({ stdout: "27.0.0\n", stderr: "" }),
+    checkPortFn: async (p) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      return { available: true, code: null, detail: `Port ${p} free` };
+    },
+  });
+  assert.equal(boundedReport.ports.length, 16);
+  assert.ok(maxInFlight <= 4, `Expected concurrency <= 4, got ${maxInFlight}`);
+
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-preflight-cap-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    const getTooMany = await fetch(`${baseUrl}/api/preflight?ports=${seventeenPorts.join(",")}`);
+    assert.equal(getTooMany.status, 400);
+
+    const postTooMany = await fetch(`${baseUrl}/api/preflight`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ports: seventeenPorts }),
+    });
+    assert.equal(postTooMany.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("MCP tools/list exposes devstack_preflight and tools/call returns structured checks", async () => {
+  const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: "list", method: "tools/list" });
+  const preflightTool = listRes.result.tools.find((t) => t.name === "devstack_preflight");
+  assert.ok(preflightTool, "devstack_preflight must be exposed in tools/list");
+  assert.equal(preflightTool.inputSchema.additionalProperties, false);
+  assert.equal(preflightTool.inputSchema.properties.ports.maxItems, 16);
+
+  // Calling with >16 ports fails schema validation with -32602
+  const tooManyRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: "preflight-too-many",
+    method: "tools/call",
+    params: {
+      name: "devstack_preflight",
+      arguments: { ports: Array.from({ length: 17 }, (_, i) => 5000 + i) },
+    },
+  });
+  assert.equal(tooManyRes.error.code, -32602);
+
+  // Calling with valid ports returns structured Docker, Compose, and port checks
+  const callRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: "preflight-ok",
+      method: "tools/call",
+      params: {
+        name: "devstack_preflight",
+        arguments: { ports: [3000, 8000] },
+      },
+    },
+    {
+      preflightFn: (input) =>
+        runPreflightChecks({
+          ...input,
+          execFn: async (_cmd, args) => ({
+            stdout: args[0] === "info" ? "27.4.0\n" : "2.31.0\n",
+            stderr: "",
+          }),
+          checkPortFn: async (p) => ({
+            available: p !== 8000,
+            code: p === 8000 ? "EADDRINUSE" : null,
+            detail: p === 8000 ? "Port 8000 in use" : `Port ${p} free`,
+          }),
+        }),
+    }
+  );
+  assert.equal(callRes.result.isError, false);
+  const report = JSON.parse(callRes.result.content[0].text);
+  assert.equal(report.docker.ok, true);
+  assert.equal(report.compose.ok, true);
+  assert.equal(report.ports.length, 2);
+  assert.equal(report.ports[0].available, true);
+  assert.equal(report.ports[1].available, false);
+});
+
+test("POST /api/generate enforces HMAC confirmToken binding and 5-minute expiration", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-token-"));
+  let fakeNow = 1_700_000_000_000;
+  const server = createStudioServer(tmpOut, {
+    confirmTokenTtlMs: 5 * 60 * 1000,
+    nowFn: () => fakeNow,
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    const existingDir = path.join(tmpOut, "token-app");
+    await fs.mkdir(existingDir, { recursive: true });
+    await fs.writeFile(path.join(existingDir, "docker-compose.yml"), "# old\n", "utf8");
+
+    const basePayload = {
+      projectName: "token-app",
+      frontend: "bootstrap",
+      backend: "express",
+      database: "none",
+      ai: "none",
+      writeToDisk: true,
+    };
+
+    // 1. force: true without confirmToken -> 403
+    const missingTokenRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ...basePayload, force: true }),
+    });
+    assert.equal(missingTokenRes.status, 403);
+    const missingBody = await missingTokenRes.json();
+    assert.equal(missingBody.code, "INVALID_CONFIRM_TOKEN");
+
+    // 2. Normal write returns 409 with valid confirmToken
+    const conflictRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify(basePayload),
+    });
+    assert.equal(conflictRes.status, 409);
+    const { confirmToken } = await conflictRes.json();
+    assert.ok(confirmToken && confirmToken.includes("."));
+
+    // 3. Token bound to different conflict list is rejected with 403
+    await fs.writeFile(path.join(existingDir, ".env.example"), "# extra conflict\n", "utf8");
+    const mismatchRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ...basePayload, force: true, confirmToken }),
+    });
+    assert.equal(mismatchRes.status, 403);
+    const { confirmToken: updatedToken } = await mismatchRes.json();
+    assert.ok(updatedToken);
+
+    // 4. Expired token (> 5 minutes) is rejected with 403
+    fakeNow += 5 * 60 * 1000 + 1;
+    const expiredRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ...basePayload, force: true, confirmToken: updatedToken }),
+    });
+    assert.equal(expiredRes.status, 403);
+    const { confirmToken: freshToken } = await expiredRes.json();
+
+    // 5. Valid, unexpired, matching token succeeds with 200
+    const okRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ...basePayload, force: true, confirmToken: freshToken }),
+    });
+    assert.equal(okRes.status, 200);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
