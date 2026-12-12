@@ -118,12 +118,14 @@ export async function safeWriteFiles(targetDir, files, { force = false, dryRun =
   await fs.mkdir(parentDir, { recursive: true });
   const stagingDir = await fs.mkdtemp(path.join(parentDir, ".devstack-stage-"));
   const written = [];
-
   try {
     for (const [relPath, content] of Object.entries(files)) {
       const stagedPath = path.resolve(stagingDir, relPath);
       await fs.mkdir(path.dirname(stagedPath), { recursive: true });
       await fs.writeFile(stagedPath, content, "utf8");
+      if (relPath.endsWith(".sh")) {
+        await fs.chmod(stagedPath, 0o755);
+      }
       written.push(relPath);
     }
 
