@@ -8,8 +8,9 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
-import { PRESETS } from "../src/catalog.js";
+import { PRESETS, STACK_OPTIONS, findOption } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
+import { OLLAMA_HTTP_TIMEOUT_SECONDS } from "../src/templates.js";
 import { parseArgs } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
 import {
@@ -19,7 +20,7 @@ import {
   formatPreflightReport,
   runPreflightChecks,
 } from "../src/preflight.js";
-import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
+import { parseGitHubRepo, resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
 import { handleMcpMessage } from "../src/mcp.js";
@@ -754,6 +755,199 @@ test("devstack-box MCP server handles initialize, ping, notifications, errors, t
   assert.equal(parsed.ai, "ollama");
 });
 
+test("parseGitHubRepo parses owner and repo from resolved GitHub clone URLs", () => {
+  assert.deepEqual(
+    parseGitHubRepo("https://github.com/superhypersource/devstack-box.git"),
+    { owner: "superhypersource", repo: "devstack-box" }
+  );
+  assert.deepEqual(
+    parseGitHubRepo("https://github.com/superhypersource/devstack-box"),
+    { owner: "superhypersource", repo: "devstack-box" }
+  );
+  assert.equal(parseGitHubRepo("./local-folder"), null);
+});
+
+test("scanRepository fetches GitHub metadata and 12 manifests over HTTP without cloning or creating temp dirs", async () => {
+  const requests = [];
+  let cloneCalled = false;
+  let mkdtempCalled = false;
+  const origMkdtemp = fs.mkdtemp;
+  fs.mkdtemp = async (...args) => {
+    mkdtempCalled = true;
+    return origMkdtemp(...args);
+  };
+
+  const mockFetch = async (url, init = {}) => {
+    requests.push({ url, method: init.method || "GET", headers: init.headers || {}, signal: init.signal });
+
+    if (url === "https://api.github.com/repos/acme/web-stack") {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ default_branch: "main" }),
+      };
+    }
+
+    if (url === "https://raw.githubusercontent.com/acme/web-stack/main/package.json") {
+      return {
+        status: 200,
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            name: "web-stack",
+            dependencies: { next: "^15.0.0", express: "^4.21.0", pg: "^8.12.0" },
+          }),
+      };
+    }
+
+    if (url === "https://raw.githubusercontent.com/acme/web-stack/main/docker-compose.yml") {
+      return { status: 200, ok: true };
+    }
+
+    return { status: 404, ok: false, text: async () => "" };
+  };
+
+  try {
+    const result = await scanRepository("acme/web-stack", {
+      fetchFn: mockFetch,
+      githubToken: "test-token-123",
+      cloneFn: async () => {
+        cloneCalled = true;
+      },
+    });
+
+    assert.equal(cloneCalled, false, "cloneFn must not be called when HTTP fetch succeeds");
+    assert.equal(mkdtempCalled, false, "no temp clone directory should be created on HTTP success");
+    assert.equal(requests.length, 13, "expected 1 metadata request + 9 GET + 3 HEAD manifest requests");
+
+    const metaReq = requests[0];
+    assert.equal(metaReq.url, "https://api.github.com/repos/acme/web-stack");
+    assert.equal(metaReq.method, "GET");
+    assert.equal(metaReq.headers.Authorization, "Bearer test-token-123");
+    assert.ok(metaReq.signal instanceof AbortSignal);
+
+    const getReqs = requests.slice(1).filter((r) => r.method === "GET");
+    const headReqs = requests.slice(1).filter((r) => r.method === "HEAD");
+    assert.equal(getReqs.length, 9);
+    assert.equal(headReqs.length, 3);
+    assert.deepEqual(
+      headReqs.map((r) => r.url).sort(),
+      [
+        "https://raw.githubusercontent.com/acme/web-stack/main/.devcontainer/devcontainer.json",
+        "https://raw.githubusercontent.com/acme/web-stack/main/.env.example",
+        "https://raw.githubusercontent.com/acme/web-stack/main/docker-compose.yml",
+      ]
+    );
+    for (const req of requests) {
+      assert.ok(req.signal instanceof AbortSignal);
+    }
+
+    assert.equal(result.sourceType, "github");
+    assert.equal(result.repoUrl, "https://github.com/acme/web-stack.git");
+    assert.equal(result.path, "https://github.com/acme/web-stack.git");
+    assert.deepEqual(result.detected, {
+      projectName: "web-stack",
+      frontend: "nextjs",
+      backend: "express",
+      database: "postgres",
+      ai: "none",
+    });
+    assert.deepEqual(result.existing, {
+      hasDockerCompose: true,
+      hasDevContainer: false,
+      hasEnvExample: false,
+    });
+    assert.ok(result.signals.includes("package.json: next"));
+    assert.ok(result.possibilities.some((p) => p.includes(".devcontainer/devcontainer.json")));
+    assert.ok(result.generatedFiles["docker-compose.yml"].includes("postgres:"));
+  } finally {
+    fs.mkdtemp = origMkdtemp;
+  }
+});
+
+test("scanRepository falls back to shallow clone on HTTP 401, 403, 429, 5xx, and network errors", async () => {
+  const failureCases = [
+    { name: "HTTP 401", fetchFn: async () => ({ status: 401, ok: false }) },
+    { name: "HTTP 403", fetchFn: async () => ({ status: 403, ok: false }) },
+    { name: "HTTP 429", fetchFn: async () => ({ status: 429, ok: false }) },
+    { name: "HTTP 503", fetchFn: async () => ({ status: 503, ok: false }) },
+    {
+      name: "network error",
+      fetchFn: async () => {
+        throw new TypeError("fetch failed");
+      },
+    },
+  ];
+
+  for (const tc of failureCases) {
+    let cloneCalls = 0;
+    const result = await scanRepository("https://github.com/acme/private-api", {
+      fetchFn: tc.fetchFn,
+      cloneFn: async (_url, destDir) => {
+        cloneCalls += 1;
+        await fs.writeFile(path.join(destDir, "requirements.txt"), "fastapi\nredis\n", "utf8");
+      },
+    });
+
+    assert.equal(cloneCalls, 1, `expected fallback clone for ${tc.name}`);
+    assert.equal(result.sourceType, "github", tc.name);
+    assert.equal(result.repoUrl, "https://github.com/acme/private-api", tc.name);
+    assert.equal(result.detected.projectName, "private-api", tc.name);
+    assert.equal(result.detected.backend, "fastapi", tc.name);
+    assert.equal(result.detected.database, "redis", tc.name);
+    assert.ok(result.generatedFiles["docker-compose.yml"], tc.name);
+  }
+});
+
+test("regression: generateStackFiles runs only once per GitHub scan on HTTP and fallback paths", async () => {
+  let httpGenCalls = 0;
+  let httpCloneCalls = 0;
+
+  const httpScan = await scanRepository("acme/single-gen", {
+    fetchFn: async (url) => {
+      if (url === "https://api.github.com/repos/acme/single-gen") {
+        return { status: 200, ok: true, json: async () => ({ default_branch: "main" }) };
+      }
+      if (url === "https://raw.githubusercontent.com/acme/single-gen/main/go.mod") {
+        return { status: 200, ok: true, text: async () => "module example.com/single-gen\n" };
+      }
+      return { status: 404, ok: false, text: async () => "" };
+    },
+    cloneFn: async () => {
+      httpCloneCalls += 1;
+    },
+    generateStackFilesFn: (stack) => {
+      httpGenCalls += 1;
+      return generateStackFiles(stack);
+    },
+  });
+
+  assert.equal(httpCloneCalls, 0, "HTTP scan must not fall back to cloning");
+  assert.equal(httpGenCalls, 1, "generateStackFiles must execute exactly once on HTTP GitHub scan");
+  assert.equal(httpScan.detected.projectName, "single-gen");
+  assert.equal(httpScan.detected.backend, "gin");
+
+  let fallbackGenCalls = 0;
+  let fallbackCloneCalls = 0;
+
+  const fallbackScan = await scanRepository("acme/fallback-gen", {
+    fetchFn: async () => ({ status: 429, ok: false }),
+    cloneFn: async (_url, destDir) => {
+      fallbackCloneCalls += 1;
+      await fs.writeFile(path.join(destDir, "go.mod"), "module example.com/fallback-gen\n", "utf8");
+    },
+    generateStackFilesFn: (stack) => {
+      fallbackGenCalls += 1;
+      return generateStackFiles(stack);
+    },
+  });
+
+  assert.equal(fallbackCloneCalls, 1);
+  assert.equal(fallbackGenCalls, 1, "generateStackFiles must execute exactly once on clone fallback scan");
+  assert.equal(fallbackScan.detected.projectName, "fallback-gen");
+  assert.equal(fallbackScan.detected.backend, "gin");
+});
+
 test("business packs safely serialize adversarial brand and contact strings", async () => {
   const adversarialBrand = 'Acme "Care" \\\nimport subprocess; subprocess.run(["id"])\r\n';
   const adversarialContact = '+91-98000"\\\nraise RuntimeError("injected")';
@@ -1299,6 +1493,183 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     assert.equal(responses[10].result.isError, false);
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio UI includes active highlight, truncation, copy button, loading helper, and mobile layout polish", async () => {
+  const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+
+  // Header mobile wrapping and non-wrapping buttons
+  assert.match(html, /<header[^>]*flex-wrap[^>]*gap-3/);
+  assert.match(html, /id="download-btn"[^>]*whitespace-nowrap/);
+  assert.match(html, /id="write-btn"[^>]*whitespace-nowrap/);
+
+  // Neutral scan-path placeholder without personal or OS-specific paths
+  assert.match(html, /id="scan-path"[^>]*placeholder="\.\/my-project or owner\/repo"/);
+  assert.equal(/[A-Z]:\\/.test(html), false);
+
+  // Preview pane: unwrapped horizontal-scrolling code + Copy button
+  assert.match(html, /id="copy-btn"/);
+  assert.match(html, /id="file-content"[^>]*overflow-x-auto[^>]*whitespace-pre(?!-wrap)/);
+  assert.equal(html.includes("whitespace-pre-wrap"), false);
+
+  // File list truncation, tooltips, and active highlight with aria-current
+  assert.match(html, /truncate overflow-hidden/);
+  assert.match(html, /btn\.title = name/);
+  assert.match(html, /aria-current/);
+  assert.match(html, /scrollIntoView/);
+
+  // Shared async loading helper with active labels
+  assert.match(html, /async function withLoading/);
+  assert.match(html, /Planning\.\.\./);
+  assert.match(html, /Generating\.\.\./);
+  assert.match(html, /Scanning\.\.\./);
+  assert.match(html, /Writing\.\.\./);
+});
+
+test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS without hardcoded images", async () => {
+  const generatorsSource = await fs.readFile(path.resolve("src/generators.js"), "utf8");
+  for (const hardcodedImage of [
+    "postgres:16-alpine",
+    "mongo:7",
+    "redis:7-alpine",
+    "ollama/ollama:",
+    "chromadb/chroma:",
+  ]) {
+    assert.equal(
+      generatorsSource.includes(hardcodedImage),
+      false,
+      `src/generators.js must not hardcode ${hardcodedImage}`
+    );
+  }
+
+  for (const db of STACK_OPTIONS.database.filter((opt) => opt.image)) {
+    const files = generateStackFiles({
+      projectName: `db-${db.id}`,
+      frontend: "none",
+      backend: "none",
+      database: db.id,
+      ai: "none",
+    });
+    const compose = files["docker-compose.yml"];
+    const expectedPortMapping = db.portEnvVar
+      ? `"127.0.0.1:\${${db.portEnvVar}:-${db.port}}:${db.containerPort}"`
+      : `"127.0.0.1:${db.port}:${db.containerPort}"`;
+    assert.ok(compose.includes(`image: ${db.image}`), `Expected image ${db.image} for ${db.id}`);
+    assert.ok(
+      compose.includes(expectedPortMapping),
+      `Expected port mapping ${expectedPortMapping} for ${db.id}`
+    );
+  }
+
+  for (const ai of STACK_OPTIONS.ai.filter((opt) => opt.image)) {
+    const files = generateStackFiles({
+      projectName: `ai-${ai.id}`,
+      frontend: "none",
+      backend: "none",
+      database: "none",
+      ai: ai.id,
+    });
+    const compose = files["docker-compose.yml"];
+    const expectedPortMapping = ai.portEnvVar
+      ? `"127.0.0.1:\${${ai.portEnvVar}:-${ai.port}}:${ai.containerPort}"`
+      : `"127.0.0.1:${ai.port}:${ai.containerPort}"`;
+    assert.ok(compose.includes(`image: ${ai.image}`), `Expected image ${ai.image} for ${ai.id}`);
+    assert.ok(
+      compose.includes(expectedPortMapping),
+      `Expected port mapping ${expectedPortMapping} for ${ai.id}`
+    );
+  }
+
+  // Verify live propagation when catalog image metadata changes
+  const pgOption = findOption("database", "postgres");
+  const ollamaOption = findOption("ai", "ollama");
+  const originalPgImage = pgOption.image;
+  const originalOllamaImage = ollamaOption.image;
+  try {
+    pgOption.image = "postgres:17-alpine";
+    ollamaOption.image = "ollama/ollama:0.6.0";
+    const files = generateStackFiles({
+      projectName: "catalog-propagation",
+      frontend: "none",
+      backend: "none",
+      database: "postgres",
+      ai: "ollama",
+    });
+    assert.ok(files["docker-compose.yml"].includes("image: postgres:17-alpine"));
+    assert.ok(files["docker-compose.yml"].includes("image: ollama/ollama:0.6.0"));
+  } finally {
+    pgOption.image = originalPgImage;
+    ollamaOption.image = originalOllamaImage;
+  }
+});
+
+test("universal-ai, clinic-box, and coaching-box share canonical FastAPI Ollama proxy settings and valid Python syntax", async () => {
+  const universalAi = generateStackFiles({
+    projectName: "local-ai-box",
+    ...PRESETS["universal-ai"],
+  });
+  const clinicBox = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "careplus-clinic",
+  });
+  const coachingBox = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "apex-coaching",
+  });
+
+  const expectedTimeout = Number.isInteger(OLLAMA_HTTP_TIMEOUT_SECONDS)
+    ? `${OLLAMA_HTTP_TIMEOUT_SECONDS}.0`
+    : String(OLLAMA_HTTP_TIMEOUT_SECONDS);
+  const expectedTimeoutSnippet = `httpx.AsyncClient(timeout=${expectedTimeout})`;
+
+  const samples = [
+    ["universal-ai", universalAi["backend/main.py"]],
+    ["clinic-box", clinicBox["backend/main.py"]],
+    ["coaching-box", coachingBox["backend/main.py"]],
+  ];
+
+  for (const [label, mainPy] of samples) {
+    assert.ok(mainPy.includes("CORSMiddleware"), `${label} should configure CORSMiddleware`);
+    assert.ok(
+      mainPy.includes('OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")'),
+      `${label} should define OLLAMA_BASE_URL default`
+    );
+    assert.ok(
+      mainPy.includes('OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")'),
+      `${label} should define OLLAMA_MODEL default`
+    );
+    assert.ok(mainPy.includes('f"{OLLAMA_BASE_URL}/api/generate"'), `${label} should proxy /api/generate`);
+    assert.ok(
+      mainPy.includes(expectedTimeoutSnippet),
+      `${label} should use canonical timeout ${expectedTimeoutSnippet}`
+    );
+    assert.equal(mainPy.includes("timeout=45.0"), false, `${label} must not use drifted 45.0s timeout`);
+  }
+
+  // Distinct domain endpoints remain intact
+  assert.ok(universalAi["backend/main.py"].includes('@app.post("/api/chat")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.get("/api/appointments")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.post("/api/appointments")'));
+  assert.ok(clinicBox["backend/main.py"].includes('@app.post("/api/receptionist")'));
+  assert.ok(coachingBox["backend/main.py"].includes('@app.post("/api/doubt-solver")'));
+
+  // All generated FastAPI files parse cleanly with Python AST
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-fastapi-ast-"));
+  try {
+    const paths = [];
+    for (const [label, mainPy] of samples) {
+      const filePath = path.join(tmpDir, `${label}.py`);
+      await fs.writeFile(filePath, mainPy, "utf8");
+      paths.push(filePath);
+    }
+    await execFileAsync("python3", [
+      "-c",
+      'import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding="utf-8").read(), filename=p)\n',
+      ...paths,
+    ]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -2266,6 +2637,109 @@ test("Browser Studio POST /api/generate returns 409 with conflicts array until f
       "utf8"
     );
     assert.match(devcontainer, /conflict-app/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio /api/catalog exposes defaultContact and /api/generate branches on explicit mode", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-mode-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // 1. /api/catalog includes defaultContact for every Business Pack
+    const catalog = await (await fetch(`${baseUrl}/api/catalog`)).json();
+    assert.equal(catalog.packs["clinic-box"].defaultContact, "+91-98000-00001");
+    assert.equal(catalog.packs["dukaan-box"].defaultContact, "+91-98000-00002");
+    assert.equal(catalog.packs["coaching-box"].defaultContact, "+91-98000-00003");
+
+    // 2. mode: "stack" ignores a stale pack field and generates custom stack files
+    const stackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "stack",
+        projectName: "custom-next-gin",
+        pack: "clinic-box",
+        frontend: "nextjs",
+        backend: "gin",
+        database: "redis",
+        ai: "none",
+      }),
+    });
+    assert.equal(stackRes.status, 200);
+    const stackData = await stackRes.json();
+    assert.ok(stackData.files["backend/main.go"], "Expected Go Gin backend, not clinic-box FastAPI");
+    assert.equal(stackData.files["db/init.sql"], undefined, "Must not include clinic-box SQL overlay");
+    assert.match(stackData.files["docker-compose.yml"], /redis:/);
+
+    // 3. mode: "pack" applies brandName and contact to generated pack files
+    const packRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "pack",
+        projectName: "sharma-clinic",
+        pack: "clinic-box",
+        brandName: "Sharma Care Hospital",
+        contact: "+91-99112-23344",
+      }),
+    });
+    assert.equal(packRes.status, 200);
+    const packData = await packRes.json();
+    assert.match(packData.files["frontend/index.html"], /Sharma Care Hospital/);
+    assert.match(packData.files["frontend/index.html"], /\+91-99112-23344/);
+    assert.match(packData.files["backend/main.py"], /Sharma Care Hospital/);
+    assert.match(packData.files["backend/main.py"], /\+91-99112-23344/);
+
+    // 4. Backward compatibility: pack without mode still generates the Business Pack
+    const legacyPackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        pack: "clinic-box",
+        brandName: "Legacy Clinic",
+        contact: "+91-90000-12345",
+      }),
+    });
+    assert.equal(legacyPackRes.status, 200);
+    const legacyPackData = await legacyPackRes.json();
+    assert.match(legacyPackData.files["frontend/index.html"], /Legacy Clinic/);
+    assert.match(legacyPackData.files["frontend/index.html"], /\+91-90000-12345/);
+
+    // 5. Invalid mode returns 400
+    const invalidModeRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "invalid-mode",
+        frontend: "bootstrap",
+      }),
+    });
+    assert.equal(invalidModeRes.status, 400);
+
+    // 6. mode: "pack" without pack ID returns 400
+    const missingPackRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        mode: "pack",
+        projectName: "no-pack",
+      }),
+    });
+    assert.equal(missingPackRes.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
