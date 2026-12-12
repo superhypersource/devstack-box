@@ -434,6 +434,7 @@
             "X-DevStack-CSRF": csrfToken,
           },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -554,7 +555,9 @@
       }
 
       async function loadCatalog() {
-        const res = await fetch("/api/catalog");
+        const res = await fetch("/api/catalog", {
+          signal: AbortSignal.timeout(15_000),
+        });
         catalogData = await res.json();
 
         const presetSel = document.getElementById("preset-select");
