@@ -4,8 +4,15 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ## Commands
 
-- Run tests: `node --test`
-- CLI help: `node ./bin/devstack.js --help`
+### Verification (matches `.github/workflows/ci.yml`)
+
+```bash
+npm test
+node ./bin/devstack.js --help
+```
+
+### Runtime
+
 - Start MCP stdio server: `node ./bin/devstack.js --mcp`
 - Start Browser Studio UI: `node ./bin/devstack.js --ui --port 4173`
 

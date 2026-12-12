@@ -1,6 +1,11 @@
 import { createInterface } from "node:readline";
 import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import {
+  DEFAULT_MCP_REQUEST_TIMEOUT_MS,
+  createMcpLifecycle,
+  resolvePositiveTimeoutMs,
+} from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { runPreflightChecks } from "./preflight.js";
@@ -427,9 +432,39 @@ export async function handleMcpMessage(raw, options = {}) {
 export function startMcpStdioServer(options = {}) {
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const registerSignals = options.registerSignals ?? true;
+  const requestTimeoutMs = resolvePositiveTimeoutMs(
+    options.requestTimeoutMs ?? process.env.DEVSTACK_MCP_REQUEST_TIMEOUT_MS,
+    DEFAULT_MCP_REQUEST_TIMEOUT_MS
+  );
+  const handleMessage =
+    typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
+
   const rl = createInterface({ input, crlfDelay: Infinity });
   const activeRequests = new Map();
   let requestQueue = Promise.resolve();
+
+  const abortAllActive = (reason) => {
+    for (const controller of activeRequests.values()) {
+      controller.abort(reason);
+    }
+    activeRequests.clear();
+  };
+
+  const lifecycle = createMcpLifecycle({
+    serviceName: "devstack-mcp",
+    rl,
+    stderr,
+    shutdownTimeoutMs: options.shutdownTimeoutMs,
+    processRef: options.processRef,
+    waitForDrain: () => requestQueue.catch(() => {}),
+    onForceShutdown: () => abortAllActive("Shutdown deadline reached"),
+  });
+
+  if (registerSignals) {
+    lifecycle.attachSignals();
+  }
 
   const writeFrame = (frame) => {
     output.write(`${JSON.stringify(frame)}\n`);
@@ -446,6 +481,10 @@ export function startMcpStdioServer(options = {}) {
   };
 
   rl.on("line", (line) => {
+    if (lifecycle.isShuttingDown()) {
+      return;
+    }
+
     const trimmed = line.trim();
     if (!trimmed) return;
 
@@ -479,6 +518,7 @@ export function startMcpStdioServer(options = {}) {
       !Array.isArray(parsed) &&
       Object.prototype.hasOwnProperty.call(parsed, "id") &&
       isValidRequestId(parsed.id);
+    const requestId = hasId ? parsed.id : null;
 
     const key = hasId ? requestKey(parsed.id) : null;
     const controller = key !== null ? new AbortController() : null;
@@ -487,25 +527,47 @@ export function startMcpStdioServer(options = {}) {
     }
 
     requestQueue = requestQueue.then(async () => {
+      let timer;
+      let timedOut = false;
       try {
         if (controller?.signal.aborted) {
           return;
         }
-        const reply = await handleMcpMessage(parsed, {
-          ...options,
-          signal: controller?.signal,
-          sendNotification: writeFrame,
-          onCancel: handleCancel,
-        });
-        if (reply !== null && !controller?.signal.aborted) {
+        const reply = await Promise.race([
+          Promise.resolve().then(() =>
+            handleMessage(parsed, {
+              ...options,
+              signal: controller?.signal,
+              sendNotification: writeFrame,
+              onCancel: handleCancel,
+            })
+          ),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              const timeoutErr = new Error(
+                `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
+              );
+              timeoutErr.code = "MCP_REQUEST_TIMEOUT";
+              controller?.abort(timeoutErr);
+              reject(timeoutErr);
+            }, requestTimeoutMs);
+          }),
+        ]);
+        if (reply !== null && (!controller?.signal.aborted || timedOut)) {
           writeFrame(reply);
         }
       } catch (e) {
-        if (!controller?.signal.aborted) {
+        const wasCancelled = Boolean(controller?.signal.aborted) && !timedOut;
+        if (!wasCancelled) {
           const message = e instanceof Error ? e.message : String(e);
-          writeFrame(err(hasId ? parsed.id : null, -32603, message));
+          stderr.write(
+            `[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`
+          );
+          writeFrame(err(requestId, -32603, message));
         }
       } finally {
+        clearTimeout(timer);
         if (key !== null) {
           activeRequests.delete(key);
         }
@@ -516,10 +578,9 @@ export function startMcpStdioServer(options = {}) {
   return new Promise((resolveDone) => {
     rl.once("close", () => {
       void requestQueue.finally(() => {
-        for (const controller of activeRequests.values()) {
-          controller.abort("Transport closed");
-        }
-        activeRequests.clear();
+        abortAllActive("Transport closed");
+        lifecycle.detachSignals();
+        rl.close();
         resolveDone();
       });
     });
