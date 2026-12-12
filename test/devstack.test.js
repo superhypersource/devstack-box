@@ -1396,3 +1396,13 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("CLI --version and -v print package.json version and exit 0", async () => {
+  const pkg = JSON.parse(
+    await fs.readFile(new URL("../package.json", import.meta.url), "utf8")
+  );
+  for (const flag of ["--version", "-v"]) {
+    const res = await execFileAsync(process.execPath, [CLI_PATH, flag]);
+    assert.equal(res.stdout.trim(), `devstack-box v${pkg.version}`);
+  }
+});

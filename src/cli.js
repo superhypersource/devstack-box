@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline/promises";
@@ -10,6 +11,10 @@ import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
+
+const { version: CLI_VERSION } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8")
+);
 
 const HELP_TEXT = `
 devstack-box — Modular Docker & DevContainer Stack Generator
@@ -25,6 +30,7 @@ Usage:
   devstack --preset <name> [--name <app>]   Generate from a curated preset
   devstack --frontend <id> --backend <id>   Build a custom container stack
   devstack --list                           Show all presets, packs & stack options
+  devstack --version, -v                    Print version
   devstack --help                           Show this help message
 
 Options:
@@ -50,6 +56,7 @@ Options:
   --db-port <num>       Override host port for database service
   --ai-port <num>       Override host port for AI service
   --force               Overwrite files in an existing non-empty directory
+  --version, -v         Print version
 `;
 
 export function parseArgs(argv) {
@@ -57,6 +64,7 @@ export function parseArgs(argv) {
     force: false,
     list: false,
     help: false,
+    version: false,
     ui: false,
     write: false,
     mcp: false,
@@ -66,6 +74,8 @@ export function parseArgs(argv) {
     const token = argv[i];
     if (token === "--help" || token === "-h") {
       args.help = true;
+    } else if (token === "--version" || token === "-v") {
+      args.version = true;
     } else if (token === "--list" || token === "-l") {
       args.list = true;
     } else if (token === "--force" || token === "-f") {
@@ -219,6 +229,11 @@ async function writeGeneratedFiles(targetDir, files, force) {
 
 export async function runCli(argv) {
   const args = parseArgs(argv);
+
+  if (args.version) {
+    console.log(`devstack-box v${CLI_VERSION}`);
+    return;
+  }
 
   if (args.help) {
     console.log(HELP_TEXT);

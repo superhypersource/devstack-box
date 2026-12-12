@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
+    "lint": "node -e \"import('node:fs').then(async fs => { const { execFileSync } = await import('node:child_process'); for (const dir of ['bin', 'src', 'test']) { for (const f of fs.readdirSync(dir)) { if (f.endsWith('.js')) execFileSync(process.execPath, ['--check', dir + '/' + f], { stdio: 'inherit' }); } } JSON.parse(fs.readFileSync('package.json', 'utf8')); console.log('Lint passed.'); })\"",
     "test": "node --test"
   },
   "engines": {
