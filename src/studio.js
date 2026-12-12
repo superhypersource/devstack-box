@@ -7,6 +7,8 @@ import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
+import { runPreflightChecks } from "./preflight.js";
+import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -196,7 +198,7 @@ async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
   return { realRootDir, baseDir: candidateReal };
 }
 
-async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files, { overwrite = false } = {}) {
+async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files, { force = false } = {}) {
   const projectName = validateProjectName(rawProjectName);
   const { realRootDir, baseDir } = await resolveSandboxedBaseDir(defaultOutDir, requestedOutDir);
 
@@ -218,32 +220,94 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
     if (!stat.isDirectory()) {
       throw new HttpError(400, `Target path "${projectName}" already exists and is not a directory`);
     }
-    const existing = await fs.readdir(targetDir);
-    if (existing.length > 0 && overwrite !== true) {
-      throw new HttpError(
-        409,
-        `Target directory "${projectName}" already exists and is not empty. Confirm overwrite to replace existing files.`,
-        { code: "DIR_NOT_EMPTY" }
-      );
-    }
   } catch (err) {
     if (err instanceof HttpError) throw err;
     if (err.code !== "ENOENT") throw err;
   }
 
-  for (const [relPath, content] of Object.entries(files)) {
+  for (const relPath of Object.keys(files)) {
     const fullPath = path.resolve(realTargetDir, relPath);
     if (!isPathInside(realTargetDir, fullPath, { allowEqual: false })) {
       throw new HttpError(400, `Invalid generated file path "${relPath}"`);
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    const realFileParent = await fs.realpath(path.dirname(fullPath));
+    const realFileParent = await resolveRealPathWithFallback(path.dirname(fullPath));
     if (!isPathInside(realTargetDir, realFileParent, { allowEqual: true })) {
       throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
     }
-    await fs.writeFile(fullPath, content, "utf8");
+    const realFilePath = await resolveRealPathWithFallback(fullPath);
+    if (!isPathInside(realTargetDir, realFilePath, { allowEqual: false })) {
+      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
+    }
   }
+
+  try {
+    await safeWriteFiles(realTargetDir, files, { force: force === true });
+  } catch (err) {
+    if (err instanceof FileConflictError) {
+      throw new HttpError(
+        409,
+        `Target directory "${projectName}" has existing files (${err.conflicts.join(", ")}). Confirm overwrite to replace them.`,
+        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts }
+      );
+    }
+    throw err;
+  }
+
   return realTargetDir;
+}
+
+function buildPreflightInputFromQuery(searchParams) {
+  const portsParam = searchParams.get("ports");
+  if (portsParam) {
+    const ports = portsParam
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => Number(item));
+    return { ports };
+  }
+
+  const frontend = searchParams.get("frontend");
+  const backend = searchParams.get("backend");
+  const database = searchParams.get("database");
+  const ai = searchParams.get("ai");
+  if (frontend || backend || database || ai) {
+    const ports = {};
+    if (searchParams.get("frontendPort")) ports.frontend = searchParams.get("frontendPort");
+    if (searchParams.get("backendPort")) ports.backend = searchParams.get("backendPort");
+    if (searchParams.get("databasePort") || searchParams.get("dbPort")) {
+      ports.database = searchParams.get("databasePort") || searchParams.get("dbPort");
+    }
+    if (searchParams.get("aiPort")) ports.ai = searchParams.get("aiPort");
+    return {
+      selection: {
+        frontend: frontend || "none",
+        backend: backend || "none",
+        database: database || "none",
+        ai: ai || "none",
+        ports,
+      },
+    };
+  }
+  return {};
+}
+
+function buildPreflightInputFromBody(body) {
+  if (Array.isArray(body.ports)) {
+    return { ports: body.ports };
+  }
+  if (body.frontend || body.backend || body.database || body.ai) {
+    return {
+      selection: {
+        frontend: body.frontend || "none",
+        backend: body.backend || "none",
+        database: body.database || "none",
+        ai: body.ai || "none",
+        ports: body.ports && typeof body.ports === "object" ? body.ports : undefined,
+      },
+    };
+  }
+  return {};
 }
 
 /**
@@ -255,6 +319,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
+  const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -295,6 +360,22 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
         return;
       }
 
+      if (req.method === "GET" && url.pathname === "/api/preflight") {
+        const input = buildPreflightInputFromQuery(url.searchParams);
+        const report = await preflightFn(input);
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/preflight") {
+        validatePostRequest(req, host, csrfToken);
+        const body = await readJsonBody(req, maxBodyBytes);
+        const input = buildPreflightInputFromBody(body);
+        const report = await preflightFn(input);
+        sendJson(res, 200, report);
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/api/plan") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
@@ -325,8 +406,9 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
               projectName,
               brandName: body.brandName,
               contact: body.contact,
+              ports: body.ports,
             })
-          : generateStackFiles({ ...body, projectName });
+          : generateStackFiles({ ...body, projectName, ports: body.ports });
         let writtenTo = null;
         if (body.writeToDisk) {
           writtenTo = await writeBundle(
@@ -334,7 +416,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
             body.outDir,
             projectName,
             files,
-            { overwrite: body.overwrite === true }
+            { force: body.force === true || body.overwrite === true }
           );
         }
         sendJson(res, 200, { files, writtenTo });
