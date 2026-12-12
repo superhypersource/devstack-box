@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
@@ -13,8 +14,13 @@ import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const UI_CSS_PATH = path.join(__dirname, "studio-ui.css");
+const TOKENS_CSS_PATH = require.resolve("@superhypersource/tokens/static/devstack-box.tokens.css");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
+const TOKENS_CSS_PLACEHOLDER = "/* __DEVSTACK_TOKENS_CSS__ */";
+const STUDIO_CSS_PLACEHOLDER = "/* __DEVSTACK_STUDIO_CSS__ */";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9_-]+$/;
@@ -344,8 +350,15 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       }
 
       if (req.method === "GET" && url.pathname === "/") {
-        const htmlTemplate = await fs.readFile(UI_HTML_PATH, "utf8");
-        const html = htmlTemplate.replace(CSRF_TOKEN_PLACEHOLDER, csrfToken);
+        const [htmlTemplate, tokensCss, studioCss] = await Promise.all([
+          fs.readFile(UI_HTML_PATH, "utf8"),
+          fs.readFile(TOKENS_CSS_PATH, "utf8"),
+          fs.readFile(UI_CSS_PATH, "utf8"),
+        ]);
+        const html = htmlTemplate
+          .replace(CSRF_TOKEN_PLACEHOLDER, csrfToken)
+          .replace(TOKENS_CSS_PLACEHOLDER, tokensCss)
+          .replace(STUDIO_CSS_PLACEHOLDER, studioCss);
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
