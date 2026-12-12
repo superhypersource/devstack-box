@@ -404,7 +404,16 @@ CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (su
 /**
  * Generate a complete white-labeled Business-in-a-Box container stack.
  */
-export function generateBusinessPackFiles({ packId, projectName, brandName, contact, ports }) {
+export function generateBusinessPackFiles({
+  packId,
+  projectName,
+  brandName,
+  contact,
+  ports,
+  existingSecrets,
+  existingEnv,
+  rotateSecrets,
+}) {
   const pack = BUSINESS_PACKS[packId];
   if (!pack) {
     throw new Error(
@@ -427,6 +436,9 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     projectName: projectName || packId,
     ...pack.stack,
     ports,
+    existingSecrets,
+    existingEnv,
+    rotateSecrets,
   });
 
   return {

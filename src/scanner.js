@@ -274,6 +274,9 @@ export function analyzeManifests({
   existing = {},
   projectName = "scanned-app",
   generateStackFilesFn = generateStackFiles,
+  existingEnv,
+  existingSecrets,
+  rotateSecrets = false,
 }) {
   const rootPkg = manifests["package.json"] ?? null;
   const frontendPkg = manifests["frontend/package.json"] ?? null;
@@ -328,7 +331,12 @@ export function analyzeManifests({
     ai,
   };
 
-  const generatedFiles = generateStackFilesFn(effectiveStack);
+  const generatedFiles = generateStackFilesFn({
+    ...effectiveStack,
+    existingEnv,
+    existingSecrets,
+    rotateSecrets: Boolean(rotateSecrets),
+  });
   const possibilities = buildPossibilities({
     ...effectiveStack,
     hasDockerCompose,
@@ -371,6 +379,9 @@ export async function scanRepository(targetPath, options = {}) {
             existing,
             projectName: repoBaseName,
             generateStackFilesFn,
+            existingEnv: options.existingEnv,
+            existingSecrets: options.existingSecrets,
+            rotateSecrets: Boolean(options.rotateSecrets),
           });
           return {
             sourceType: "github",
@@ -391,6 +402,9 @@ export async function scanRepository(targetPath, options = {}) {
       const localResult = await scanLocalDirectory(tmpCloneDir, {
         projectName: repoBaseName,
         generateStackFilesFn,
+        existingEnv: options.existingEnv,
+        existingSecrets: options.existingSecrets,
+        rotateSecrets: Boolean(options.rotateSecrets),
       });
       return {
         ...localResult,
@@ -425,11 +439,17 @@ async function scanLocalDirectory(targetPath, options = {}) {
   const projectName =
     options.projectName || path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
 
+  const existingEnv =
+    options.existingEnv ?? (await readIfExists(path.join(resolved, ".env.example")));
+
   const analysis = analyzeManifests({
     manifests,
     existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     projectName,
     generateStackFilesFn: options.generateStackFilesFn || generateStackFiles,
+    existingEnv,
+    existingSecrets: options.existingSecrets,
+    rotateSecrets: Boolean(options.rotateSecrets),
   });
 
   return {

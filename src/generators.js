@@ -2,7 +2,35 @@ import crypto from "node:crypto";
 import { findOption } from "./catalog.js";
 import { AI_TEMPLATES, BACKEND_TEMPLATES, FRONTEND_TEMPLATES } from "./templates.js";
 
-function generateSecret() {
+const SECRET_ENV_KEYS = new Set([
+  "POSTGRES_PASSWORD",
+  "MONGO_INITDB_ROOT_PASSWORD",
+  "REDIS_PASSWORD",
+]);
+
+export function parseEnvExampleSecrets(envText) {
+  const secrets = {};
+  if (typeof envText !== "string" || envText.length === 0) {
+    return secrets;
+  }
+  for (const rawLine of envText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const value = line.slice(eqIdx + 1).trim();
+    if (SECRET_ENV_KEYS.has(key) && value.length > 0) {
+      secrets[key] = value;
+    }
+  }
+  return secrets;
+}
+
+function generateSecret(existingValue, rotateSecrets = false) {
+  if (!rotateSecrets && typeof existingValue === "string" && existingValue.trim().length > 0) {
+    return existingValue.trim();
+  }
   return crypto.randomBytes(16).toString("hex");
 }
 
@@ -80,8 +108,8 @@ const DB_COMPOSE_SPECS = {
       "retries: 5",
     ],
     volume: "  postgres_data:",
-    buildEnvLines: (meta) => {
-      const password = generateSecret();
+    buildEnvLines: (meta, { existingSecrets = {}, rotateSecrets = false } = {}) => {
+      const password = generateSecret(existingSecrets.POSTGRES_PASSWORD, rotateSecrets);
       return [
         "POSTGRES_USER=appuser",
         `POSTGRES_PASSWORD=${password}`,
@@ -104,8 +132,8 @@ const DB_COMPOSE_SPECS = {
       "retries: 5",
     ],
     volume: "  mongo_data:",
-    buildEnvLines: (meta) => {
-      const password = generateSecret();
+    buildEnvLines: (meta, { existingSecrets = {}, rotateSecrets = false } = {}) => {
+      const password = generateSecret(existingSecrets.MONGO_INITDB_ROOT_PASSWORD, rotateSecrets);
       return [
         "MONGO_INITDB_ROOT_USERNAME=appuser",
         `MONGO_INITDB_ROOT_PASSWORD=${password}`,
@@ -126,8 +154,8 @@ const DB_COMPOSE_SPECS = {
       "retries: 5",
     ],
     volume: "  redis_data:",
-    buildEnvLines: (meta) => {
-      const password = generateSecret();
+    buildEnvLines: (meta, { existingSecrets = {}, rotateSecrets = false } = {}) => {
+      const password = generateSecret(existingSecrets.REDIS_PASSWORD, rotateSecrets);
       return [
         `REDIS_PASSWORD=${password}`,
         `REDIS_URL=redis://:${password}@redis:${meta.containerPort}`,
@@ -178,7 +206,7 @@ const AI_COMPOSE_SPECS = {
   },
 };
 
-function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
+function buildCatalogComposeService(meta, spec, hostPort = meta.port, options = {}) {
   const serviceName = spec.serviceName || meta.id;
   const resolvedHostPort = hostPort ?? meta.port;
   const portMapping = meta.portEnvVar
@@ -228,7 +256,7 @@ function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
 
   const envLines = [
     ...(meta.portEnvVar ? [`${meta.portEnvVar}=${resolvedHostPort}`] : []),
-    ...(spec.buildEnvLines ? spec.buildEnvLines(meta) : []),
+    ...(spec.buildEnvLines ? spec.buildEnvLines(meta, options) : []),
   ];
 
   return {
@@ -281,13 +309,26 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   return lines;
 }
 
-function buildDockerCompose({ frontend, backend, database, ai, ports }) {
+function buildDockerCompose({
+  frontend,
+  backend,
+  database,
+  ai,
+  ports,
+  existingSecrets = {},
+  rotateSecrets = false,
+}) {
   const serviceBlocks = [];
   const volumes = [];
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id], ports.database);
+    const dbSpec = buildCatalogComposeService(
+      database,
+      DB_COMPOSE_SPECS[database.id],
+      ports.database,
+      { existingSecrets, rotateSecrets }
+    );
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
@@ -542,6 +583,13 @@ export function generateStackFiles(rawConfig) {
   }
 
   const ports = resolveStackPorts({ frontend, backend, database, ai }, rawConfig.ports);
+  const rotateSecrets = Boolean(rawConfig.rotateSecrets);
+  const existingSecrets = {
+    ...parseEnvExampleSecrets(rawConfig.existingEnv),
+    ...(rawConfig.existingSecrets && typeof rawConfig.existingSecrets === "object"
+      ? rawConfig.existingSecrets
+      : {}),
+  };
 
   const { composeYaml, envExample } = buildDockerCompose({
     frontend,
@@ -549,6 +597,8 @@ export function generateStackFiles(rawConfig) {
     database,
     ai,
     ports,
+    existingSecrets,
+    rotateSecrets,
   });
 
   const files = {

@@ -299,6 +299,7 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
     assert.ok(scan.possibilities.some((p) => p.includes("Admin Dashboard")));
     assert.ok(scan.generatedFiles["docker-compose.yml"].includes("postgres:"));
 
+    // First --scan --write succeeds when no conflicting container files exist and writes all generated files including Dockerfiles
     const cliRes = await execFileAsync(process.execPath, [
       CLI_PATH,
       "--scan",
@@ -307,9 +308,30 @@ test("scanRepository detects project stack, suggests possibilities, and works vi
     ]);
     assert.match(cliRes.stdout, /Possibility Engine Suggestions:/);
     assert.match(cliRes.stdout, /Wrote: docker-compose\.yml/);
+    assert.match(cliRes.stdout, /Wrote: backend\/Dockerfile/);
 
     const writtenCompose = await fs.readFile(path.join(tmpRepo, "docker-compose.yml"), "utf8");
+    const writtenDockerfile = await fs.readFile(path.join(tmpRepo, "backend/Dockerfile"), "utf8");
+    const preservedPkg = JSON.parse(await fs.readFile(path.join(tmpRepo, "package.json"), "utf8"));
     assert.match(writtenCompose, /backend:/);
+    assert.match(writtenDockerfile, /FROM node:/);
+    assert.equal(preservedPkg.name, "store-api");
+
+    // Re-running --scan --write without --force must refuse to overwrite existing container files
+    await assert.rejects(
+      execFileAsync(process.execPath, [CLI_PATH, "--scan", tmpRepo, "--write"]),
+      /Refusing to overwrite/i
+    );
+
+    // Re-running with --force succeeds
+    const forcedRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--scan",
+      tmpRepo,
+      "--write",
+      "--force",
+    ]);
+    assert.match(forcedRes.stdout, /Wrote: backend\/Dockerfile/);
   } finally {
     await fs.rm(tmpRepo, { recursive: true, force: true });
   }
@@ -2271,6 +2293,115 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
   }
 });
 
+test("repeated devstack-box runs preserve .env.example credentials unless --rotate-secrets is passed", async () => {
+  // 1. Pure generator reuses existing secrets for Postgres, MongoDB, and Redis unless rotateSecrets is true
+  const pgFirst = generateStackFiles({
+    projectName: "pg-stable",
+    frontend: "none",
+    backend: "none",
+    database: "postgres",
+    ai: "none",
+  });
+  const pgSecond = generateStackFiles({
+    projectName: "pg-stable",
+    frontend: "none",
+    backend: "none",
+    database: "postgres",
+    ai: "none",
+    existingEnv: pgFirst[".env.example"],
+  });
+  assert.equal(pgSecond[".env.example"], pgFirst[".env.example"]);
+
+  const pgRotated = generateStackFiles({
+    projectName: "pg-stable",
+    frontend: "none",
+    backend: "none",
+    database: "postgres",
+    ai: "none",
+    existingEnv: pgFirst[".env.example"],
+    rotateSecrets: true,
+  });
+  assert.notEqual(pgRotated[".env.example"], pgFirst[".env.example"]);
+
+  for (const dbId of ["mongodb", "redis"]) {
+    const first = generateStackFiles({
+      projectName: `${dbId}-stable`,
+      frontend: "none",
+      backend: "none",
+      database: dbId,
+      ai: "none",
+    });
+    const second = generateStackFiles({
+      projectName: `${dbId}-stable`,
+      frontend: "none",
+      backend: "none",
+      database: dbId,
+      ai: "none",
+      existingEnv: first[".env.example"],
+    });
+    const rotated = generateStackFiles({
+      projectName: `${dbId}-stable`,
+      frontend: "none",
+      backend: "none",
+      database: dbId,
+      ai: "none",
+      existingEnv: first[".env.example"],
+      rotateSecrets: true,
+    });
+    assert.equal(second[".env.example"], first[".env.example"]);
+    assert.notEqual(rotated[".env.example"], first[".env.example"]);
+  }
+
+  // 2. CLI --preset and --scan --write preserve .env.example on re-run and rotate with --rotate-secrets
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-stable-creds-"));
+  try {
+    await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--preset",
+      "fullstack-modern",
+      "--name",
+      "stable-app",
+      "--out",
+      tmpDir,
+    ]);
+    const envPath = path.join(tmpDir, "stable-app", ".env.example");
+    const firstEnv = await fs.readFile(envPath, "utf8");
+
+    await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--preset",
+      "fullstack-modern",
+      "--name",
+      "stable-app",
+      "--out",
+      tmpDir,
+      "--force",
+    ]);
+    const secondEnv = await fs.readFile(envPath, "utf8");
+    assert.equal(secondEnv, firstEnv);
+
+    await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--preset",
+      "fullstack-modern",
+      "--name",
+      "stable-app",
+      "--out",
+      tmpDir,
+      "--force",
+      "--rotate-secrets",
+    ]);
+    const rotatedEnv = await fs.readFile(envPath, "utf8");
+    assert.notEqual(rotatedEnv, firstEnv);
+
+    // Ensure no temporary staging directories were left behind
+    const parentEntries = await fs.readdir(tmpDir);
+    assert.equal(parentEntries.some((e) => e.startsWith(".devstack-stage-")), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("safe-writer classifies create, overwrite, and unchanged and blocks partial writes", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-safe-writer-"));
   try {
@@ -2315,7 +2446,6 @@ test("safe-writer classifies create, overwrite, and unchanged and blocks partial
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
-
 test("CLI --scan warns on existing container files, blocks --write without --force, and succeeds with --force", async () => {
   const parsed = parseArgs(["--scan", ".", "--write", "--dry-run"]);
   assert.equal(parsed.dryRun, true);
