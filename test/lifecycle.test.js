@@ -226,16 +226,20 @@ test("MCP stdio server responds to ping and exits cleanly on SIGTERM without pol
   }
 });
 
-test("MCP stdio server bounds dropped responses with per-request timeout and transport error rejection", async () => {
-  // 1. Dropped response hits per-request timeout instead of hanging indefinitely
+test("MCP stdio server bounds stalled requests with per-request timeout and handles handler errors cleanly", async () => {
+  // 1. Stalled handler hits per-request timeout instead of hanging indefinitely
   const input1 = new PassThrough();
-  const output1 = new PassThrough();
+  const stdoutChunks1 = [];
   const stderrChunks1 = [];
-  const sentMessages1 = [];
 
   const serverPromise1 = startMcpStdioServer({
     input: input1,
-    output: output1,
+    output: {
+      write(chunk) {
+        stdoutChunks1.push(String(chunk));
+        return true;
+      },
+    },
     stderr: {
       write(chunk) {
         stderrChunks1.push(String(chunk));
@@ -244,17 +248,7 @@ test("MCP stdio server bounds dropped responses with per-request timeout and tra
     },
     registerSignals: false,
     requestTimeoutMs: 80,
-    createServerFn: () => ({
-      async connect() {},
-      async close() {},
-    }),
-    createTransportFn: () => ({
-      async start() {},
-      async send(msg) {
-        sentMessages1.push(msg);
-      },
-      async close() {},
-    }),
+    handleMessage: () => new Promise(() => {}),
   });
 
   const started1 = Date.now();
@@ -265,19 +259,24 @@ test("MCP stdio server bounds dropped responses with per-request timeout and tra
 
   assert.ok(elapsed1 < 1500, `Expected timeout exit, took ${elapsed1}ms`);
   assert.match(stderrChunks1.join(""), /timed out after 80ms/i);
-  assert.equal(sentMessages1.length, 1);
-  assert.equal(sentMessages1[0].id, 42);
-  assert.ok(sentMessages1[0].error);
+  const reply1 = JSON.parse(stdoutChunks1.join("").trim());
+  assert.equal(reply1.jsonrpc, "2.0");
+  assert.equal(reply1.id, 42);
+  assert.equal(reply1.error.code, -32603);
 
-  // 2. Transport error rejects pending response immediately
+  // 2. Handler exception returns JSON-RPC -32603 error and logs to stderr
   const input2 = new PassThrough();
-  const output2 = new PassThrough();
+  const stdoutChunks2 = [];
   const stderrChunks2 = [];
-  let capturedTransport = null;
 
   const serverPromise2 = startMcpStdioServer({
     input: input2,
-    output: output2,
+    output: {
+      write(chunk) {
+        stdoutChunks2.push(String(chunk));
+        return true;
+      },
+    },
     stderr: {
       write(chunk) {
         stderrChunks2.push(String(chunk));
@@ -286,28 +285,19 @@ test("MCP stdio server bounds dropped responses with per-request timeout and tra
     },
     registerSignals: false,
     requestTimeoutMs: 5000,
-    createServerFn: () => ({
-      async connect() {},
-      async close() {},
-    }),
-    createTransportFn: () => {
-      capturedTransport = {
-        async start() {},
-        async send() {},
-        async close() {},
-      };
-      return capturedTransport;
+    handleMessage: async () => {
+      throw new Error("simulated handler failure");
     },
   });
 
-  const started2 = Date.now();
   input2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/list" })}\n`);
-  setTimeout(() => {
-    capturedTransport?.onerror?.(new Error("simulated broken pipe"));
-  }, 30);
+  input2.end();
   await serverPromise2;
-  const elapsed2 = Date.now() - started2;
 
-  assert.ok(elapsed2 < 1500, `Expected immediate transport error exit, took ${elapsed2}ms`);
-  assert.match(stderrChunks2.join(""), /simulated broken pipe/i);
+  assert.match(stderrChunks2.join(""), /simulated handler failure/i);
+  const reply2 = JSON.parse(stdoutChunks2.join("").trim());
+  assert.equal(reply2.jsonrpc, "2.0");
+  assert.equal(reply2.id, 99);
+  assert.equal(reply2.error.code, -32603);
+  assert.match(reply2.error.message, /simulated handler failure/i);
 });

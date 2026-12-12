@@ -1,16 +1,14 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { promisify } from "node:util";
 import { STACK_OPTIONS, findOption } from "./catalog.js";
+import { runBoundedCommand } from "./subprocess.js";
 
-const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 5000;
 
 async function defaultExec(cmd, args, options = {}) {
-  return execFileAsync(cmd, args, {
-    timeout: options.timeoutMs || DEFAULT_TIMEOUT_MS,
+  return runBoundedCommand(cmd, args, {
+    timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
     cwd: options.cwd,
     env: options.env,
   });
