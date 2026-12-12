@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
-    "test": "node --test"
+    "test": "node --test",
+    "verify:latency": "node scripts/verify-latency-budget.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

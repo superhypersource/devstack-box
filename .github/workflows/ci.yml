@@ -28,3 +28,13 @@ jobs:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
     with:
       run-npm-audit: false
+
+  quality-gates:
+    uses: superhypersource/.github/.github/workflows/reusable-quality-gates-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: ''
+      cache-npm: false
+      run-latency-budget: true
+      latency-budget-command: 'npm run verify:latency'
+      artifact-name-prefix: 'devstack-box'
