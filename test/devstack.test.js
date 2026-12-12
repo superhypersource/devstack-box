@@ -1474,6 +1474,100 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
   }
 });
 
+test("DevStack Studio HTML satisfies semantic label, ARIA tablist, live status, skip link, and focus-visible contracts", async () => {
+  const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+
+  // Skip link targeting #main-content
+  assert.match(html, /<a\b[^>]*href="#main-content"[^>]*>[\s\S]*?Skip to main content[\s\S]*?<\/a>/);
+  assert.match(html, /<main\b[^>]*id="main-content"[^>]*tabindex="-1"/);
+
+  // All 15 <label> elements have valid `for` attributes matching existing control IDs
+  const expectedControlIds = [
+    "idea-input",
+    "preset-select",
+    "pack-select",
+    "brand-name",
+    "contact-phone",
+    "sel-frontend",
+    "sel-backend",
+    "sel-database",
+    "sel-ai",
+    "port-frontend",
+    "port-backend",
+    "port-database",
+    "port-ai",
+    "scan-path",
+    "project-name",
+  ];
+  const labelTags = html.match(/<label\b[^>]*>/g) || [];
+  assert.equal(labelTags.length, 15, "Expected exactly 15 <label> elements in src/studio-ui.html");
+  for (const id of expectedControlIds) {
+    assert.match(html, new RegExp(`<label\\b[^>]*\\bfor="${id}"`), `Missing <label for="${id}">`);
+    assert.match(html, new RegExp(`<(?:input|select|textarea)\\b[^>]*\\bid="${id}"`), `Missing control #${id}`);
+  }
+
+  // WAI-ARIA tablist, tab, and tabpanel semantics + keyboard navigation
+  assert.match(html, /role="tablist"[^>]*aria-label="Studio modes"/);
+  for (const [tabId, panelId, selected, tabindex] of [
+    ["tab-idea", "panel-idea", "true", "0"],
+    ["tab-custom", "panel-custom", "false", "-1"],
+    ["tab-scan", "panel-scan", "false", "-1"],
+  ]) {
+    assert.match(
+      html,
+      new RegExp(
+        `<button\\b[^>]*id="${tabId}"[^>]*type="button"[^>]*role="tab"[^>]*aria-selected="${selected}"[^>]*aria-controls="${panelId}"[^>]*tabindex="${tabindex}"`
+      )
+    );
+    assert.match(
+      html,
+      new RegExp(`<div\\b[^>]*id="${panelId}"[^>]*role="tabpanel"[^>]*aria-labelledby="${tabId}"`)
+    );
+  }
+  assert.match(html, /ArrowRight/);
+  assert.match(html, /ArrowLeft/);
+  assert.match(html, /Home/);
+  assert.match(html, /End/);
+
+  // Status live region and error alert switching
+  assert.match(
+    html,
+    /<p\b[^>]*id="status-msg"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/
+  );
+  assert.match(html, /setAttribute\("role",\s*isError\s*\?\s*"alert"\s*:\s*"status"\)/);
+  assert.match(html, /setAttribute\("aria-live",\s*isError\s*\?\s*"assertive"\s*:\s*"polite"\)/);
+
+  // Active file button aria-current synchronization
+  assert.match(html, /setAttribute\("aria-current",\s*"true"\)/);
+  assert.match(html, /removeAttribute\("aria-current"\)/);
+
+  // No focus:outline-none and consistent focus-visible outlines
+  assert.equal(html.includes("focus:outline-none"), false, "studio-ui.html must not strip focus outlines");
+  assert.match(html, /focus-visible:outline-sky-400/);
+});
+
+test("Static site and generated Tailwind AI chat starter satisfy skip link, landmark, ARIA, label, and focus-visible contracts", async () => {
+  const siteHtml = await fs.readFile(path.resolve("site/index.html"), "utf8");
+
+  assert.match(siteHtml, /<a\b[^>]*href="#main-content"[^>]*>[\s\S]*?Skip to main content[\s\S]*?<\/a>/);
+  assert.match(siteHtml, /<main\b[^>]*id="main-content"[^>]*tabindex="-1"/);
+  assert.match(siteHtml, /<nav\b[^>]*aria-label="External links"/);
+  assert.match(siteHtml, /<p\b[^>]*id="pack-desc"[^>]*aria-live="polite"/);
+  assert.match(siteHtml, /btn\.type\s*=\s*"button"/);
+  assert.match(siteHtml, /setAttribute\("aria-pressed"/);
+  assert.equal(siteHtml.includes("focus:outline-none"), false, "site/index.html must not strip focus outlines");
+  assert.match(siteHtml, /focus-visible:outline-sky-400/);
+
+  const aiFiles = generateStackFiles({
+    projectName: "a11y-ai-chat",
+    ...PRESETS["universal-ai"],
+  });
+  const aiHtml = aiFiles["frontend/index.html"];
+  assert.match(aiHtml, /<label\b[^>]*for="prompt"[^>]*class="sr-only"[^>]*>Chat prompt<\/label>/);
+  assert.equal(aiHtml.includes("focus:outline-none"), false, "generated AI chat UI must not strip focus outlines");
+  assert.match(aiHtml, /focus-visible:outline-sky-400/);
+});
+
 test("Browser Studio UI includes active highlight, truncation, copy button, loading helper, and mobile layout polish", async () => {
   const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
 
