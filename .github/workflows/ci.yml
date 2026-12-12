@@ -6,12 +6,12 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -21,6 +21,7 @@ jobs:
       install-command: ''
       cache-npm: false
       test-command: 'npm test'
+      extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
