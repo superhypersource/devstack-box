@@ -341,7 +341,12 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
         const packs = Object.fromEntries(
           Object.entries(BUSINESS_PACKS).map(([id, p]) => [
             id,
-            { label: p.label, defaultBrand: p.defaultBrand, stack: p.stack },
+            {
+              label: p.label,
+              defaultBrand: p.defaultBrand,
+              defaultContact: p.defaultContact,
+              stack: p.stack,
+            },
           ])
         );
         sendJson(res, 200, { options: STACK_OPTIONS, presets: PRESETS, packs });
@@ -383,12 +388,22 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       if (req.method === "POST" && url.pathname === "/api/generate") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
+        if (body.mode !== undefined && body.mode !== "pack" && body.mode !== "stack") {
+          throw new HttpError(400, 'Invalid mode: expected "pack" or "stack"');
+        }
+        const usePack =
+          body.mode === "pack" || (body.mode === undefined && Boolean(body.pack));
+        if (usePack && (typeof body.pack !== "string" || !body.pack.trim())) {
+          throw new HttpError(400, "Missing or invalid business pack ID");
+        }
         const rawProjectName =
           body.projectName !== undefined
             ? body.projectName
-            : body.pack || "my-devstack";
+            : usePack
+              ? body.pack || "my-devstack"
+              : "my-devstack";
         const projectName = validateProjectName(rawProjectName);
-        const files = body.pack
+        const files = usePack
           ? generateBusinessPackFiles({
               packId: body.pack,
               projectName,
