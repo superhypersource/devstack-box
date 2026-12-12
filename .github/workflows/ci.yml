@@ -14,25 +14,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Node.js tests & CLI smoke check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+  verify:
+    uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: ''
+      cache-npm: false
+      test-command: 'npm test'
+      extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run unit tests
-        run: node --test
-
-      - name: CLI help smoke check
-        run: node ./bin/devstack.js --help
+  security-hygiene:
+    uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
+    with:
+      run-npm-audit: false

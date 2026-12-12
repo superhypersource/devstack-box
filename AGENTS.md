@@ -7,8 +7,7 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 ### Verification (matches `.github/workflows/ci.yml`)
 
 ```bash
-npm ci
-node --test
+npm test
 node ./bin/devstack.js --help
 ```
 
