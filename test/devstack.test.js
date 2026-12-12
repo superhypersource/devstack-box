@@ -63,6 +63,68 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
     compose,
     /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
   );
+  assert.ok(
+    compose.includes(
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
+    )
+  );
+});
+
+test("generateStackFiles emits database healthchecks, Redis AOF persistence, and gated startup", () => {
+  const pgStack = generateStackFiles({
+    projectName: "pg-app",
+    frontend: "none",
+    backend: "express",
+    database: "postgres",
+    ai: "chromadb",
+  });
+  const pgCompose = pgStack["docker-compose.yml"];
+  assert.ok(
+    pgCompose.includes(
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
+    )
+  );
+  assert.match(
+    pgCompose,
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/
+  );
+
+  const mongoStack = generateStackFiles({
+    projectName: "mongo-app",
+    frontend: "bootstrap",
+    backend: "fastapi",
+    database: "mongodb",
+    ai: "langchain-api",
+  });
+  const mongoCompose = mongoStack["docker-compose.yml"];
+  assert.match(mongoCompose, /mongodb:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD", "mongosh", "--quiet", "--eval", "db\.adminCommand\('ping'\)\.ok"\]/);
+  assert.match(
+    mongoCompose,
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+  );
+  assert.match(
+    mongoCompose,
+    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+  );
+
+  const redisStack = generateStackFiles({
+    projectName: "redis-app",
+    frontend: "none",
+    backend: "gin",
+    database: "redis",
+    ai: "none",
+  });
+  const redisCompose = redisStack["docker-compose.yml"];
+  assert.ok(
+    redisCompose.includes(
+      'command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]'
+    )
+  );
+  assert.match(redisCompose, /redis:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD-SHELL", 'REDISCLI_AUTH="\$\$REDIS_PASSWORD" redis-cli ping \| grep PONG'\]/);
+  assert.match(
+    redisCompose,
+    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy/
+  );
 });
 
 test("generateStackFiles builds AI LangChain microservice when selected", () => {
@@ -568,7 +630,9 @@ test("Business-in-a-Box packs support white-label branding and CLI --pack", asyn
   assert.match(clinic["frontend/index.html"], /Sharma Health Clinic/);
   assert.match(clinic["frontend/index.html"], /\+91-99999-11111/);
   assert.match(clinic["backend/main.py"], /\/api\/receptionist/);
-  assert.match(clinic["db/init.sql"], /CREATE TABLE IF NOT EXISTS appointments/);
+  assert.equal(clinic["db/init.sql"], undefined);
+  assert.match(clinic["db/migrations/001_initial.sql"], /CREATE TABLE IF NOT EXISTS appointments/);
+  assert.ok(clinic["db/migrate.sh"]);
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-"));
   try {
@@ -617,9 +681,38 @@ test("resolveGitHubCloneUrl and scanRepository support GitHub repos", async () =
   assert.equal(scanned.detected.ai, "chromadb");
 });
 
-test("devstack-box MCP server handles initialize, tools/list, and tools/call", async () => {
+test("devstack-box MCP server handles initialize, ping, notifications, errors, tools/list, and tools/call", async () => {
   const initRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize" });
+  assert.equal(initRes.result.protocolVersion, "2025-03-26");
   assert.equal(initRes.result.serverInfo.name, "devstack-box");
+
+  const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" });
+  assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
+
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    null
+  );
+  assert.equal(
+    await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/custom" }),
+    null
+  );
+
+  const nonObjectRes = await handleMcpMessage(null);
+  assert.equal(nonObjectRes.error.code, -32600);
+  const arrayRes = await handleMcpMessage([]);
+  assert.equal(arrayRes.error.code, -32600);
+  const badVersionRes = await handleMcpMessage({ jsonrpc: "1.0", id: 9, method: "ping" });
+  assert.equal(badVersionRes.id, 9);
+  assert.equal(badVersionRes.error.code, -32600);
+
+  const unknownMethodRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 10,
+    method: "unknown/method",
+  });
+  assert.equal(unknownMethodRes.id, 10);
+  assert.equal(unknownMethodRes.error.code, -32601);
 
   const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.ok(listRes.result.tools.some((t) => t.name === "devstack_plan_idea"));
@@ -691,6 +784,135 @@ for path in sys.argv[1:]:
 `;
     await execFileAsync("python3", ["-c", pyCheck, clinicPy, coachingPy]);
   } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("business packs handle trailing backslashes, Unicode line separators, non-string inputs, and POST /api/generate markers", async () => {
+  const edgeBrand = 'Clinic "One"\r\n\u2028Line2\u2029Line3\\';
+  const edgeContact = "+1-555-0100\r\n\u2028# INJECTED_UNICODE_MARKER\\";
+
+  const clinicEdge = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "edge-clinic",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+  const coachingEdge = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "edge-coaching",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+  const dukaanEdge = generateBusinessPackFiles({
+    packId: "dukaan-box",
+    projectName: "edge-dukaan",
+    brandName: edgeBrand,
+    contact: edgeContact,
+  });
+
+  for (const [label, src] of [
+    ["clinic-box", clinicEdge["backend/main.py"]],
+    ["coaching-box", coachingEdge["backend/main.py"]],
+    ["dukaan-box", dukaanEdge["backend/server.js"]],
+  ]) {
+    assert.equal(src.includes("\u2028"), false, `${label} must escape U+2028`);
+    assert.equal(src.includes("\u2029"), false, `${label} must escape U+2029`);
+    assert.equal(/^# INJECTED_UNICODE_MARKER/m.test(src), false, `${label} must keep marker inside string`);
+  }
+
+  // Non-string inputs should be coerced safely via String(...)
+  const numericPack = generateBusinessPackFiles({
+    packId: "clinic-box",
+    projectName: "numeric-clinic",
+    brandName: 12345,
+    contact: 5550100,
+  });
+  assert.match(numericPack["backend/main.py"], /"brand": "12345"/);
+  assert.match(numericPack["backend/main.py"], /Contact: 5550100\./);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-edge-"));
+  const server = createStudioServer(tmpDir);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const postGenerate = async (body) => {
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: baseUrl,
+          "X-DevStack-CSRF": csrfToken,
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+
+    const clinicResp = await postGenerate({
+      pack: "clinic-box",
+      projectName: "test-clinic",
+      brandName: "CarePlus\n# INJECTED_BRAND_MARKER",
+      contact: "+1-555-0100\n# INJECTED_CONTACT_MARKER",
+      writeToDisk: false,
+    });
+    assert.equal(clinicResp.status, 200);
+    const pySrc = clinicResp.data.files["backend/main.py"];
+    assert.equal(/^# INJECTED_BRAND_MARKER/m.test(pySrc), false);
+    assert.equal(/^# INJECTED_CONTACT_MARKER/m.test(pySrc), false);
+
+    const dukaanResp = await postGenerate({
+      pack: "dukaan-box",
+      projectName: "test-dukaan",
+      brandName: "ApnaDukaan\n// INJECTED_JS_MARKER",
+      contact: "+1-555-0100",
+      writeToDisk: false,
+    });
+    assert.equal(dukaanResp.status, 200);
+    const jsSrc = dukaanResp.data.files["backend/server.js"];
+    assert.equal(/^\/\/ INJECTED_JS_MARKER/m.test(jsSrc), false);
+
+    const nonStringResp = await postGenerate({
+      pack: "coaching-box",
+      projectName: "test-coaching",
+      brandName: 9001,
+      contact: 5550199,
+      writeToDisk: false,
+    });
+    assert.equal(nonStringResp.status, 200);
+    const coachingPySrc = nonStringResp.data.files["backend/main.py"];
+
+    const filesToCheck = {
+      clinicPy: path.join(tmpDir, "clinic_main.py"),
+      clinicEdgePy: path.join(tmpDir, "clinic_edge_main.py"),
+      coachingEdgePy: path.join(tmpDir, "coaching_edge_main.py"),
+      coachingNumPy: path.join(tmpDir, "coaching_num_main.py"),
+      dukaanJs: path.join(tmpDir, "dukaan_server.mjs"),
+      dukaanEdgeJs: path.join(tmpDir, "dukaan_edge_server.mjs"),
+    };
+    await fs.writeFile(filesToCheck.clinicPy, pySrc, "utf8");
+    await fs.writeFile(filesToCheck.clinicEdgePy, clinicEdge["backend/main.py"], "utf8");
+    await fs.writeFile(filesToCheck.coachingEdgePy, coachingEdge["backend/main.py"], "utf8");
+    await fs.writeFile(filesToCheck.coachingNumPy, coachingPySrc, "utf8");
+    await fs.writeFile(filesToCheck.dukaanJs, jsSrc, "utf8");
+    await fs.writeFile(filesToCheck.dukaanEdgeJs, dukaanEdge["backend/server.js"], "utf8");
+
+    await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanJs]);
+    await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanEdgeJs]);
+    await execFileAsync("python3", [
+      "-c",
+      "import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding='utf-8').read(), filename=p)\n",
+      filesToCheck.clinicPy,
+      filesToCheck.clinicEdgePy,
+      filesToCheck.coachingEdgePy,
+      filesToCheck.coachingNumPy,
+    ]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -914,7 +1136,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
         id: 1,
         method: "initialize",
         params: {
-          protocolVersion: "2024-11-05",
+          protocolVersion: "2025-03-26",
           capabilities: {},
           clientInfo: { name: "conformance-client", version: "1.0.0" },
         },
@@ -993,6 +1215,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
 
     // 1. initialize
     assert.equal(responses[0].id, 1);
+    assert.equal(responses[0].result.protocolVersion, "2025-03-26");
     assert.equal(responses[0].result.serverInfo.name, "devstack-box");
 
     // 2. ping
@@ -1148,6 +1371,123 @@ test("Static site and generated Tailwind AI chat starter satisfy skip link, land
   assert.match(aiHtml, /<label\b[^>]*for="prompt"[^>]*class="sr-only"[^>]*>Chat prompt<\/label>/);
   assert.equal(aiHtml.includes("focus:outline-none"), false, "generated AI chat UI must not strip focus outlines");
   assert.match(aiHtml, /focus-visible:outline-sky-400/);
+});
+
+test("Business Packs emit hardened PostgreSQL DDL with DATE, TIMESTAMPTZ, CHECK constraints, indexes, and versioned migrations", () => {
+  const clinic = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-test" });
+  const dukaan = generateBusinessPackFiles({ packId: "dukaan-box", projectName: "dukaan-test" });
+  const coaching = generateBusinessPackFiles({ packId: "coaching-box", projectName: "coaching-test" });
+
+  for (const [packId, files] of [
+    ["clinic-box", clinic],
+    ["dukaan-box", dukaan],
+    ["coaching-box", coaching],
+  ]) {
+    assert.equal(files["db/init.sql"], undefined, `${packId} should not emit unversioned db/init.sql`);
+    assert.ok(files["db/migrations/001_initial.sql"], `${packId} must emit db/migrations/001_initial.sql`);
+    assert.ok(files["db/migrate.sh"], `${packId} must emit db/migrate.sh`);
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/,
+      `${packId} must use TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+    );
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /CHECK\s*\(/,
+      `${packId} must include CHECK constraints`
+    );
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /CREATE INDEX IF NOT EXISTS/,
+      `${packId} must include CREATE INDEX statements`
+    );
+  }
+
+  // clinic-box specifics
+  const clinicSql = clinic["db/migrations/001_initial.sql"];
+  assert.match(clinicSql, /visit_date\s+DATE\s+NOT NULL/);
+  assert.match(clinicSql, /patient_name\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(clinicSql, /phone\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(clinicSql, /ON appointments\s*\(visit_date\)/);
+  assert.match(clinicSql, /ON appointments\s*\(phone\)/);
+
+  // dukaan-box specifics
+  const dukaanSql = dukaan["db/migrations/001_initial.sql"];
+  assert.match(dukaanSql, /name\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(dukaanSql, /sku\s+TEXT\s+UNIQUE\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(dukaanSql, /stock\s+INTEGER\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(stock >= 0\)/);
+  assert.match(dukaanSql, /price\s+NUMERIC\(10,\s*2\)\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(price >= 0\)/);
+  assert.match(dukaanSql, /ON products\s*\(stock\)\s+WHERE stock <= 5/);
+
+  // coaching-box specifics
+  const coachingSql = coaching["db/migrations/001_initial.sql"];
+  assert.match(coachingSql, /subject\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /title\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /content\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /ON study_notes\s*\(subject,\s*created_at DESC\)/);
+});
+
+test("generateStackFiles emits db/migrate.sh, db/migrations/, Compose mounts, and README docs for all PostgreSQL stacks", async () => {
+  for (const backend of ["fastapi", "express", "gin", "none"]) {
+    const files = generateStackFiles({
+      projectName: `pg-${backend}`,
+      frontend: "none",
+      backend,
+      database: "postgres",
+      ai: "none",
+    });
+
+    assert.ok(files["db/migrate.sh"], `postgres + ${backend} must emit db/migrate.sh`);
+    assert.ok(
+      files["db/migrations/001_initial.sql"],
+      `postgres + ${backend} must emit starter db/migrations/001_initial.sql`
+    );
+
+    const runner = files["db/migrate.sh"];
+    assert.match(runner, /^#!\/bin\/sh/);
+    assert.match(runner, /set -eu/);
+    assert.match(runner, /CREATE TABLE IF NOT EXISTS schema_migrations/);
+    assert.match(runner, /ON_ERROR_STOP=1/);
+    assert.match(runner, /LC_ALL=C sort/);
+    assert.match(runner, /BEGIN;/);
+    assert.match(runner, /COMMIT;/);
+
+    const compose = files["docker-compose.yml"];
+    assert.match(compose, /\.\/db\/migrations:\/db\/migrations:ro/);
+    assert.match(compose, /\.\/db\/migrate\.sh:\/db\/migrate\.sh:ro/);
+
+    const readme = files["README.md"];
+    assert.match(readme, /docker compose exec postgres sh \/db\/migrate\.sh/);
+    assert.match(readme, /postgres_data/);
+  }
+
+  // Non-postgres stacks should not emit Postgres migration files or Compose mounts
+  for (const database of ["mongodb", "redis", "none"]) {
+    const files = generateStackFiles({
+      projectName: `non-pg-${database}`,
+      frontend: "bootstrap",
+      backend: "none",
+      database,
+      ai: "none",
+    });
+    assert.equal(files["db/migrate.sh"], undefined);
+    assert.equal(files["db/migrations/001_initial.sql"], undefined);
+    assert.equal(files["docker-compose.yml"].includes("/db/migrate.sh"), false);
+  }
+
+  // Verify generated db/migrate.sh passes POSIX sh syntax check
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-migrate-sh-"));
+  try {
+    const pgFiles = generateStackFiles({
+      projectName: "syntax-check",
+      database: "postgres",
+    });
+    const scriptPath = path.join(tmpDir, "migrate.sh");
+    await fs.writeFile(scriptPath, pgFiles["db/migrate.sh"], "utf8");
+    await execFileAsync("sh", ["-n", scriptPath]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("Node.js services isolate /app/node_modules with anonymous volumes while bootstrap stays read-only", () => {
