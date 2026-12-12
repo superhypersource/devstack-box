@@ -1,6 +1,11 @@
 import { createInterface } from "node:readline";
 import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
+import {
+  DEFAULT_MCP_REQUEST_TIMEOUT_MS,
+  createMcpLifecycle,
+  resolvePositiveTimeoutMs,
+} from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { runPreflightChecks } from "./preflight.js";
@@ -453,30 +458,92 @@ export function createMcpServer(options = {}) {
  * Diagnostics must go to stderr so stdout carries strictly JSON-RPC frames.
  */
 export async function startMcpStdioServer(options = {}) {
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+  const registerSignals = options.registerSignals ?? true;
+  const requestTimeoutMs = resolvePositiveTimeoutMs(
+    options.requestTimeoutMs ?? process.env.DEVSTACK_MCP_REQUEST_TIMEOUT_MS,
+    DEFAULT_MCP_REQUEST_TIMEOUT_MS
+  );
+  const handleMessage =
+    typeof options.handleMessage === "function"
+      ? options.handleMessage
+      : (msg) => handleMcpMessage(msg, options);
 
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  let activeRequestPromise = Promise.resolve();
 
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      process.stdout.write(`${JSON.stringify(err(null, -32700, "Parse error"))}\n`);
-      continue;
+  const lifecycle = createMcpLifecycle({
+    serviceName: "devstack-mcp",
+    rl,
+    stderr,
+    shutdownTimeoutMs: options.shutdownTimeoutMs,
+    processRef: options.processRef,
+    waitForDrain: () => activeRequestPromise.catch(() => {}),
+  });
+
+  if (registerSignals) {
+    lifecycle.attachSignals();
+  }
+
+  try {
+    for await (const line of rl) {
+      if (lifecycle.isShuttingDown()) {
+        break;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        output.write(`${JSON.stringify(err(null, -32700, "Parse error"))}\n`);
+        continue;
+      }
+
+      const hasId =
+        typeof parsed === "object" &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.prototype.hasOwnProperty.call(parsed, "id");
+      const requestId = hasId && isValidRequestId(parsed.id) ? parsed.id : null;
+
+      let reply;
+      let timer;
+      const requestPromise = Promise.race([
+        Promise.resolve().then(() => handleMessage(parsed)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const timeoutErr = new Error(
+              `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
+            );
+            timeoutErr.code = "MCP_REQUEST_TIMEOUT";
+            reject(timeoutErr);
+          }, requestTimeoutMs);
+        }),
+      ]).finally(() => {
+        clearTimeout(timer);
+      });
+
+      activeRequestPromise = requestPromise;
+
+      try {
+        reply = await requestPromise;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        stderr.write(`[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`);
+        reply = err(requestId, -32603, message);
+      }
+
+      if (reply !== null) {
+        output.write(`${JSON.stringify(reply)}\n`);
+      }
     }
-
-    let reply;
-    try {
-      reply = await handleMcpMessage(parsed, options);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      reply = err(null, -32603, message);
-    }
-
-    if (reply !== null) {
-      process.stdout.write(`${JSON.stringify(reply)}\n`);
-    }
+  } finally {
+    lifecycle.detachSignals();
+    rl.close();
   }
 }
