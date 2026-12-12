@@ -8,9 +8,11 @@ import {
 } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
+import { runPreflightChecks } from "./preflight.js";
 import { scanRepository } from "./scanner.js";
 
-export const MCP_PROTOCOL_VERSION = "2025-03-26";
+export const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+export const MCP_PROTOCOL_VERSION = DEFAULT_PROTOCOL_VERSION;
 
 export const DEVSTACK_MCP_TOOLS = [
   {
@@ -109,6 +111,29 @@ export const DEVSTACK_MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "devstack_preflight",
+    description:
+      "Run environment preflight checks for Docker daemon, Docker Compose CLI, TCP port availability, and optional Compose config validation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectDir: {
+          type: "string",
+          description: "Optional project directory containing docker-compose.yml.",
+        },
+        ports: {
+          type: "array",
+          description: "Optional list of port entries ({ service, port }) or TCP port numbers to check.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Optional per-command timeout in milliseconds.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_MAP = new Map(DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, tool]));
@@ -160,6 +185,12 @@ function validateToolArguments(tool, args) {
     if (propSchema.type === "boolean" && typeof value !== "boolean") {
       return `Argument "${key}" must be a boolean`;
     }
+    if (propSchema.type === "array" && !Array.isArray(value)) {
+      return `Argument "${key}" must be an array`;
+    }
+    if (propSchema.type === "object" && (typeof value !== "object" || value === null || Array.isArray(value))) {
+      return `Argument "${key}" must be an object`;
+    }
     if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(value)) {
       return `Argument "${key}" must be one of: ${propSchema.enum.join(", ")}`;
     }
@@ -168,13 +199,60 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
-async function executeMcpTool(name, args) {
+function requestKey(id) {
+  return JSON.stringify(id);
+}
+
+function createAbortError(signal) {
+  const reason = signal?.reason;
+  const message =
+    reason instanceof Error
+      ? reason.message
+      : typeof reason === "string" && reason.length > 0
+        ? reason
+        : "Request cancelled";
+  const abortErr = new Error(message);
+  abortErr.name = "AbortError";
+  return abortErr;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+}
+
+function normalizePreflightPorts(rawPorts) {
+  if (!Array.isArray(rawPorts)) return null;
+  return rawPorts.map((entry, idx) => {
+    if (typeof entry === "number" && Number.isInteger(entry)) {
+      return { service: `port-${entry}`, port: entry };
+    }
+    if (typeof entry === "object" && entry !== null) {
+      return {
+        service: typeof entry.service === "string" ? entry.service : `service-${idx + 1}`,
+        port: Number(entry.port),
+      };
+    }
+    return { service: `service-${idx + 1}`, port: Number(entry) };
+  });
+}
+
+async function executeMcpTool(name, args, hooks = {}) {
+  const { signal, emitProgress, preflightFn = runPreflightChecks, scanFn = scanRepository } = hooks;
+  throwIfAborted(signal);
+  emitProgress?.(0, 2, `Starting ${name}`);
+
+  let result;
   switch (name) {
     case "devstack_plan_idea":
-      return planStackFromIdea(args.idea, args.projectName);
+      result = planStackFromIdea(args.idea, args.projectName);
+      break;
     case "devstack_scan_repo": {
-      const scan = await scanRepository(args.target);
-      return {
+      emitProgress?.(1, 2, `Scanning repository ${args.target}`);
+      const scan = await scanFn(args.target, { signal });
+      throwIfAborted(signal);
+      result = {
         sourceType: scan.sourceType,
         detected: scan.detected,
         signals: scan.signals,
@@ -182,24 +260,42 @@ async function executeMcpTool(name, args) {
         fileCount: Object.keys(scan.generatedFiles).length,
         generatedFiles: scan.generatedFiles,
       };
+      break;
     }
     case "devstack_generate_stack": {
       const files = generateStackFiles(args);
-      return { files: Object.keys(files), generatedFiles: files };
+      result = { files: Object.keys(files), generatedFiles: files };
+      break;
     }
     case "devstack_generate_pack": {
       const files = generateBusinessPackFiles(args);
-      return { files: Object.keys(files), generatedFiles: files };
+      result = { files: Object.keys(files), generatedFiles: files };
+      break;
+    }
+    case "devstack_preflight": {
+      emitProgress?.(1, 2, "Running DevStack preflight checks");
+      result = await preflightFn({
+        projectDir: typeof args.projectDir === "string" ? args.projectDir : null,
+        ports: normalizePreflightPorts(args.ports),
+        timeoutMs: typeof args.timeoutMs === "number" ? args.timeoutMs : undefined,
+        signal,
+      });
+      throwIfAborted(signal);
+      break;
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
+
+  throwIfAborted(signal);
+  emitProgress?.(2, 2, `Completed ${name}`);
+  return result;
 }
 
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return err(null, -32600, "Invalid Request");
   }
@@ -214,26 +310,33 @@ export async function handleMcpMessage(raw) {
     return err(null, -32600, "Invalid JSON-RPC 2.0 request id");
   }
 
-  // Notifications carry no id and expect no reply.
-  if (!hasId) {
-    return null;
-  }
-
-  const id = raw.id;
   const params =
     typeof raw.params === "object" && raw.params !== null && !Array.isArray(raw.params)
       ? raw.params
       : {};
 
+  // Notifications carry no id and expect no reply.
+  if (!hasId) {
+    if (raw.method === "notifications/cancelled") {
+      options.onCancel?.(params.requestId, params.reason);
+    }
+    return null;
+  }
+
+  const id = raw.id;
+
   switch (raw.method) {
     case "initialize":
       return ok(id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, logging: {} },
         serverInfo: { name: "devstack-box", version: "1.0.0" },
       });
 
     case "ping":
+      return ok(id, {});
+
+    case "logging/setLevel":
       return ok(id, {});
 
     case "tools/list":
@@ -260,13 +363,49 @@ export async function handleMcpMessage(raw) {
         return err(id, -32602, `Invalid arguments for ${toolName}: ${validationError}`);
       }
 
+      const meta =
+        typeof params._meta === "object" && params._meta !== null && !Array.isArray(params._meta)
+          ? params._meta
+          : undefined;
+      const rawToken = meta?.progressToken;
+      const progressToken =
+        typeof rawToken === "string" || (typeof rawToken === "number" && Number.isFinite(rawToken))
+          ? rawToken
+          : undefined;
+      const signal = options.signal;
+
+      const emitProgress = (progress, total, message) => {
+        if (progressToken === undefined || signal?.aborted) return;
+        options.sendNotification?.({
+          jsonrpc: "2.0",
+          method: "notifications/progress",
+          params: {
+            progressToken,
+            progress,
+            ...(typeof total === "number" ? { total } : {}),
+            ...(typeof message === "string" ? { message } : {}),
+          },
+        });
+      };
+
       try {
-        const result = await executeMcpTool(toolName, toolArgs);
+        const result = await executeMcpTool(toolName, toolArgs, {
+          signal,
+          emitProgress,
+          preflightFn: options.preflightFn,
+          scanFn: options.scanFn,
+        });
+        if (signal?.aborted) {
+          return null;
+        }
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
         });
       } catch (e) {
+        if (signal?.aborted || (e && e.name === "AbortError")) {
+          return null;
+        }
         return ok(id, {
           content: [
             {
@@ -287,8 +426,10 @@ export async function handleMcpMessage(raw) {
 /**
  * Starts the newline-delimited JSON-RPC 2.0 MCP stdio server.
  * Diagnostics must go to stderr so stdout carries strictly JSON-RPC frames.
+ * Reads stdin lines without blocking on in-flight tool calls so notifications/cancelled
+ * can immediately abort active handlers.
  */
-export async function startMcpStdioServer(options = {}) {
+export function startMcpStdioServer(options = {}) {
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
@@ -301,7 +442,15 @@ export async function startMcpStdioServer(options = {}) {
     typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
 
   const rl = createInterface({ input, crlfDelay: Infinity });
-  let activeRequestPromise = Promise.resolve();
+  const activeRequests = new Map();
+  let requestQueue = Promise.resolve();
+
+  const abortAllActive = (reason) => {
+    for (const controller of activeRequests.values()) {
+      controller.abort(reason);
+    }
+    activeRequests.clear();
+  };
 
   const lifecycle = createMcpLifecycle({
     serviceName: "devstack-mcp",
@@ -309,70 +458,131 @@ export async function startMcpStdioServer(options = {}) {
     stderr,
     shutdownTimeoutMs: options.shutdownTimeoutMs,
     processRef: options.processRef,
-    waitForDrain: () => activeRequestPromise.catch(() => {}),
+    waitForDrain: () => requestQueue.catch(() => {}),
+    onForceShutdown: () => abortAllActive("Shutdown deadline reached"),
   });
 
   if (registerSignals) {
     lifecycle.attachSignals();
   }
 
-  try {
-    for await (const line of rl) {
-      if (lifecycle.isShuttingDown()) {
-        break;
-      }
+  const writeFrame = (frame) => {
+    output.write(`${JSON.stringify(frame)}\n`);
+  };
 
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      let parsed;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        output.write(`${JSON.stringify(err(null, -32700, "Parse error"))}\n`);
-        continue;
-      }
-
-      const hasId =
-        typeof parsed === "object" &&
-        parsed !== null &&
-        !Array.isArray(parsed) &&
-        Object.prototype.hasOwnProperty.call(parsed, "id");
-      const requestId = hasId && isValidRequestId(parsed.id) ? parsed.id : null;
-
-      let reply;
-      let timer;
-      const requestPromise = Promise.race([
-        Promise.resolve().then(() => handleMessage(parsed)),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            const timeoutErr = new Error(
-              `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
-            );
-            timeoutErr.code = "MCP_REQUEST_TIMEOUT";
-            reject(timeoutErr);
-          }, requestTimeoutMs);
-        }),
-      ]).finally(() => {
-        clearTimeout(timer);
-      });
-
-      activeRequestPromise = requestPromise;
-
-      try {
-        reply = await requestPromise;
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        stderr.write(`[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`);
-        reply = err(requestId, -32603, message);
-      }
-
-      if (reply !== null) {
-        output.write(`${JSON.stringify(reply)}\n`);
-      }
+  const handleCancel = (targetId, reason) => {
+    if (targetId === undefined) return;
+    const key = requestKey(targetId);
+    const controller = activeRequests.get(key);
+    if (controller) {
+      controller.abort(typeof reason === "string" ? reason : "Request cancelled");
+      activeRequests.delete(key);
     }
-  } finally {
-    lifecycle.detachSignals();
-    rl.close();
-  }
+  };
+
+  rl.on("line", (line) => {
+    if (lifecycle.isShuttingDown()) {
+      return;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      requestQueue = requestQueue.then(() => {
+        writeFrame(err(null, -32700, "Parse error"));
+      });
+      return;
+    }
+
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      parsed.jsonrpc === "2.0" &&
+      !Object.prototype.hasOwnProperty.call(parsed, "id") &&
+      parsed.method === "notifications/cancelled"
+    ) {
+      const cancelParams =
+        typeof parsed.params === "object" && parsed.params !== null ? parsed.params : {};
+      handleCancel(cancelParams.requestId, cancelParams.reason);
+      return;
+    }
+
+    const hasId =
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.prototype.hasOwnProperty.call(parsed, "id") &&
+      isValidRequestId(parsed.id);
+    const requestId = hasId ? parsed.id : null;
+
+    const key = hasId ? requestKey(parsed.id) : null;
+    const controller = key !== null ? new AbortController() : null;
+    if (key !== null && controller !== null) {
+      activeRequests.set(key, controller);
+    }
+
+    requestQueue = requestQueue.then(async () => {
+      let timer;
+      let timedOut = false;
+      try {
+        if (controller?.signal.aborted) {
+          return;
+        }
+        const reply = await Promise.race([
+          Promise.resolve().then(() =>
+            handleMessage(parsed, {
+              ...options,
+              signal: controller?.signal,
+              sendNotification: writeFrame,
+              onCancel: handleCancel,
+            })
+          ),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              const timeoutErr = new Error(
+                `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
+              );
+              timeoutErr.code = "MCP_REQUEST_TIMEOUT";
+              controller?.abort(timeoutErr);
+              reject(timeoutErr);
+            }, requestTimeoutMs);
+          }),
+        ]);
+        if (reply !== null && (!controller?.signal.aborted || timedOut)) {
+          writeFrame(reply);
+        }
+      } catch (e) {
+        const wasCancelled = Boolean(controller?.signal.aborted) && !timedOut;
+        if (!wasCancelled) {
+          const message = e instanceof Error ? e.message : String(e);
+          stderr.write(
+            `[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`
+          );
+          writeFrame(err(requestId, -32603, message));
+        }
+      } finally {
+        clearTimeout(timer);
+        if (key !== null) {
+          activeRequests.delete(key);
+        }
+      }
+    });
+  });
+
+  return new Promise((resolveDone) => {
+    rl.once("close", () => {
+      void requestQueue.finally(() => {
+        abortAllActive("Transport closed");
+        lifecycle.detachSignals();
+        rl.close();
+        resolveDone();
+      });
+    });
+  });
 }
