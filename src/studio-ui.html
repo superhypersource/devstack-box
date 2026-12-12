@@ -40,6 +40,25 @@
       </div>
     </header>
 
+    <div id="conflict-bar" role="alert" class="hidden border-b border-amber-500/40 bg-amber-950/80 px-6 py-3">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div class="space-y-1">
+          <p id="conflict-title" class="text-xs font-semibold text-amber-200">
+            Existing files would be overwritten. Confirm to replace them:
+          </p>
+          <ul id="conflict-list" class="flex flex-wrap gap-1.5 text-xs font-mono text-amber-100"></ul>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="conflict-cancel-btn" type="button" class="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
+            Cancel
+          </button>
+          <button id="conflict-confirm-btn" type="button" class="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300">
+            Overwrite Files
+          </button>
+        </div>
+      </div>
+    </div>
+
     <main class="grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-73px)]">
       <!-- Left Controls -->
       <section class="lg:col-span-5 border-r border-slate-800 p-5 space-y-5 overflow-y-auto">
@@ -281,6 +300,36 @@
             btn.removeAttribute("aria-current");
           }
         });
+      }
+
+      function hideConflictBar() {
+        const bar = document.getElementById("conflict-bar");
+        const list = document.getElementById("conflict-list");
+        bar.classList.add("hidden");
+        list.textContent = "";
+      }
+
+      function showConflictBar(conflicts, message) {
+        const bar = document.getElementById("conflict-bar");
+        const title = document.getElementById("conflict-title");
+        const list = document.getElementById("conflict-list");
+        list.textContent = "";
+
+        const items = Array.isArray(conflicts) ? conflicts : [];
+        title.textContent =
+          items.length > 0
+            ? `Overwrite warning: ${items.length} existing file${items.length === 1 ? "" : "s"} would be replaced`
+            : message || "Existing files would be overwritten";
+
+        for (const filePath of items) {
+          const li = document.createElement("li");
+          li.textContent = filePath;
+          li.className = "rounded bg-amber-900/70 border border-amber-500/30 px-2 py-0.5";
+          list.appendChild(li);
+        }
+
+        bar.classList.remove("hidden");
+        setStatus("Write blocked — confirm overwrite above or cancel.", true);
       }
 
       function renderFiles(files) {
@@ -555,7 +604,8 @@
         await runPreflight();
       });
 
-      async function executeGenerate(writeToDisk, overwrite = false) {
+      async function executeGenerate(writeToDisk, force = false) {
+        hideConflictBar();
         try {
           const activePack = document.getElementById("pack-select").value;
           const data = await postJson("/api/generate", {
@@ -568,35 +618,34 @@
             ai: document.getElementById("sel-ai").value,
             ports: collectPortOverrides(),
             writeToDisk,
-            overwrite,
+            force,
           });
           renderFiles(data.files);
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
           await runPreflight();
         } catch (err) {
-          if (writeToDisk && !overwrite && err.status === 409 && err.data?.code === "DIR_NOT_EMPTY") {
-            const confirmed = window.confirm(
-              `${err.message}\n\nDo you want to overwrite the existing files?`
-            );
-            if (confirmed) {
-              await executeGenerate(true, true);
-              return;
-            }
-            setStatus("Write cancelled — existing directory was not modified.", true);
+          if (writeToDisk && !force && err.status === 409) {
+            showConflictBar(err.data?.conflicts || [], err.message);
             return;
           }
           setStatus(err.message, true);
         }
       }
 
-      async function triggerGenerate(writeToDisk, overwrite = false) {
+      async function triggerGenerate(writeToDisk, force = false) {
         const triggerBtn = document.getElementById(writeToDisk ? "write-btn" : "generate-btn");
         const loadingLabel = writeToDisk ? "Writing..." : "Generating...";
-        await withLoading(triggerBtn, loadingLabel, () => executeGenerate(writeToDisk, overwrite));
+        await withLoading(triggerBtn, loadingLabel, () => executeGenerate(writeToDisk, force));
       }
 
       document.getElementById("generate-btn").addEventListener("click", () => triggerGenerate(false));
       document.getElementById("write-btn").addEventListener("click", () => triggerGenerate(true));
+      document.getElementById("conflict-confirm-btn").addEventListener("click", () => triggerGenerate(true, true));
+      document.getElementById("conflict-cancel-btn").addEventListener("click", () => {
+        hideConflictBar();
+        setStatus("Write cancelled — existing files were not modified.", true);
+      });
+      document.getElementById("project-name").addEventListener("input", hideConflictBar);
       document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
@@ -621,6 +670,7 @@
       document.getElementById("scan-btn").addEventListener("click", async () => {
         const scanBtn = document.getElementById("scan-btn");
         await withLoading(scanBtn, "Scanning...", async () => {
+          hideConflictBar();
           try {
             const targetPath = document.getElementById("scan-path").value.trim();
             const res = await postJson("/api/scan", { path: targetPath });
