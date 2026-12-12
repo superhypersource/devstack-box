@@ -78,3 +78,18 @@ Run tests:
 ```bash
 npm test
 ```
+
+## MCP Stdio Contract
+
+Start the zero-dependency JSON-RPC 2.0 MCP stdio server:
+
+```bash
+node ./bin/devstack.js --mcp
+```
+
+`devstack-box`, `super-cli`, and `hypergit` share one MCP stdio contract:
+
+- **Protocol version:** `2025-03-26` advertised in `initialize`.
+- **Framing & ordering:** Newline-delimited JSON-RPC 2.0 over `stdin`/`stdout`, processed sequentially with `for await (const line of rl)` so replies always arrive in request order. Diagnostics are written only to `stderr`.
+- **Validation & standard methods:** Invalid JSON returns `-32700`, non-object or non-`2.0` frames return `-32600`, notifications without `id` emit no stdout frame (`null` from `handleMcpMessage`), `ping` returns `{}`, and unknown methods return `-32601`.
+- **Pure handler:** `src/mcp.js` exports `handleMcpMessage` for direct `node --test` conformance testing with zero runtime npm dependencies.

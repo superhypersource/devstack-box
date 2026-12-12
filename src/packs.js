@@ -1,5 +1,6 @@
 import { findOption } from "./catalog.js";
 import { generateStackFiles, resolveStackPorts } from "./generators.js";
+import { buildFastApiOllamaMainPy } from "./templates.js";
 
 function escapeHtml(value) {
   return String(value)
@@ -32,76 +33,48 @@ export const BUSINESS_PACKS = {
       const safeContact = escapeHtml(contact);
       const backendPort = ports?.backend ?? 8000;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS appointments (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS appointments (
   id SERIAL PRIMARY KEY,
-  patient_name TEXT NOT NULL,
-  phone TEXT NOT NULL,
-  visit_date TEXT NOT NULL,
-  notes TEXT DEFAULT '',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  patient_name TEXT NOT NULL CHECK (length(btrim(patient_name, E' \\t\\r\\n')) > 0),
+  phone TEXT NOT NULL CHECK (length(btrim(phone, E' \\t\\r\\n')) > 0),
+  visit_date DATE NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_appointments_visit_date ON appointments (visit_date);
+CREATE INDEX IF NOT EXISTS idx_appointments_phone ON appointments (phone);
 `,
-        "backend/main.py": `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-APPOINTMENTS = []
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class AppointmentIn(BaseModel):
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}`,
+          routePath: "/api/receptionist",
+          handlerName: "ai_receptionist",
+          requestModelName: "QuestionIn",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nPatient: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+          extraGlobals: ["APPOINTMENTS = []"],
+          extraModels: [
+            `class AppointmentIn(BaseModel):
     patient_name: str
     phone: str
     visit_date: str
-    notes: str = ""
-
-
-class QuestionIn(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}}
-
-
-@app.get("/api/appointments")
+    notes: str = ""`,
+          ],
+          extraRoutes: [
+            `@app.get("/api/appointments")
 def list_appointments():
-    return {"items": APPOINTMENTS}
-
-
-@app.post("/api/appointments")
+    return {"items": APPOINTMENTS}`,
+            `@app.post("/api/appointments")
 def create_appointment(item: AppointmentIn):
     record = {"id": len(APPOINTMENTS) + 1, **item.model_dump()}
     APPOINTMENTS.append(record)
-    return record
-
-
-@app.post("/api/receptionist")
-async def ai_receptionist(body: QuestionIn):
-    system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+    return record`,
+          ],
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
@@ -196,13 +169,17 @@ async def ai_receptionist(body: QuestionIn):
           ? "http://localhost:5173"
           : `http://localhost:${frontendPort},http://localhost:5173`;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS products (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS products (
   id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  sku TEXT UNIQUE NOT NULL,
-  stock INTEGER NOT NULL DEFAULT 0,
-  price NUMERIC(10,2) NOT NULL DEFAULT 0
+  name TEXT NOT NULL CHECK (length(btrim(name, E' \\t\\r\\n')) > 0),
+  sku TEXT UNIQUE NOT NULL CHECK (length(btrim(sku, E' \\t\\r\\n')) > 0),
+  stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+  price NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (price >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_products_low_stock ON products (stock) WHERE stock <= 5;
 `,
         "backend/server.js": `import express from "express";
 import cors from "cors";
@@ -359,54 +336,28 @@ app.listen(port, "0.0.0.0", () => {
       const safeContact = escapeHtml(contact);
       const backendPort = ports?.backend ?? 8000;
       return {
-        "db/init.sql": `CREATE TABLE IF NOT EXISTS study_notes (
+        "db/migrations/001_initial.sql": `CREATE TABLE IF NOT EXISTS study_notes (
   id SERIAL PRIMARY KEY,
-  subject TEXT NOT NULL,
-  title TEXT NOT NULL,
-  content TEXT NOT NULL
+  subject TEXT NOT NULL CHECK (length(btrim(subject, E' \\t\\r\\n')) > 0),
+  title TEXT NOT NULL CHECK (length(btrim(title, E' \\t\\r\\n')) > 0),
+  content TEXT NOT NULL CHECK (length(btrim(content, E' \\t\\r\\n')) > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (subject, created_at DESC);
 `,
-        "backend/main.py": `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} Portal API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class DoubtRequest(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}
-
-
-@app.post("/api/doubt-solver")
-async def solve_doubt(body: DoubtRequest):
-    system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} Portal API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}}`,
+          routePath: "/api/doubt-solver",
+          handlerName: "solve_doubt",
+          requestModelName: "DoubtRequest",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nStudent Question: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
@@ -475,8 +426,8 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
     );
   }
 
-  const brand = (brandName || pack.defaultBrand).trim();
-  const phone = (contact || pack.defaultContact).trim();
+  const brand = String(brandName ?? "").trim() || pack.defaultBrand;
+  const phone = String(contact ?? "").trim() || pack.defaultContact;
   const resolvedPorts = resolveStackPorts(
     {
       frontend: findOption("frontend", pack.stack.frontend || "none"),

@@ -6,6 +6,30 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
+
+const HEALTHCHECKED_SERVICES = new Set([
+  "postgres",
+  "mongodb",
+  "redis",
+  "ollama",
+  "chromadb",
+]);
+
+const DOCKERIGNORE_CONTENT = [
+  "node_modules/",
+  ".next/",
+  ".venv/",
+  "__pycache__/",
+  "*.pyc",
+  ".git/",
+  ".gitignore",
+  ".env",
+  ".env.*",
+  "dist/",
+  "",
+].join("\n");
+
 function parsePortOverride(value, label) {
   if (value === undefined || value === null || value === "") {
     return null;
@@ -37,153 +61,182 @@ export function resolveStackPorts({ frontend, backend, database, ai }, rawPorts 
   };
 }
 
-const DB_COMPOSE_BUILDERS = {
-  postgres: (hostPort = 5432) => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  postgres:",
-        "    image: postgres:16-alpine",
-        "    restart: unless-stopped",
-        "    environment:",
-        "      POSTGRES_USER: ${POSTGRES_USER:-appuser}",
-        "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
-        "      POSTGRES_DB: ${POSTGRES_DB:-appdb}",
-        "    ports:",
-        `      - "127.0.0.1:\${POSTGRES_PORT:-${hostPort}}:5432"`,
-        "    volumes:",
-        "      - postgres_data:/var/lib/postgresql/data",
-        "    healthcheck:",
-        '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
-        "      interval: 10s",
-        "      timeout: 5s",
-        "      retries: 5",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  postgres_data:",
-      envLines: [
-        `POSTGRES_PORT=${hostPort}`,
+const DB_COMPOSE_SPECS = {
+  postgres: {
+    environment: [
+      "POSTGRES_USER: ${POSTGRES_USER:-appuser}",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}",
+      "POSTGRES_DB: ${POSTGRES_DB:-appdb}",
+    ],
+    volumes: [
+      "postgres_data:/var/lib/postgresql/data",
+      "./db/migrations:/db/migrations:ro",
+      "./db/migrate.sh:/db/migrate.sh:ro",
+    ],
+    healthcheck: [
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
+    ],
+    volume: "  postgres_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         "POSTGRES_USER=appuser",
         `POSTGRES_PASSWORD=${password}`,
         "POSTGRES_DB=appdb",
-        `DATABASE_URL=postgresql://appuser:${password}@postgres:5432/appdb`,
-      ],
-    };
+        `DATABASE_URL=postgresql://appuser:${password}@postgres:${meta.containerPort}/appdb`,
+      ];
+    },
   },
 
-  mongodb: (hostPort = 27017) => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  mongodb:",
-        "    image: mongo:7",
-        "    restart: unless-stopped",
-        "    environment:",
-        "      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
-        "      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
-        "    ports:",
-        `      - "127.0.0.1:\${MONGODB_PORT:-${hostPort}}:27017"`,
-        "    volumes:",
-        "      - mongo_data:/data/db",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  mongo_data:",
-      envLines: [
-        `MONGODB_PORT=${hostPort}`,
+  mongodb: {
+    environment: [
+      "MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-appuser}",
+      "MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}",
+    ],
+    volumes: ["mongo_data:/data/db"],
+    healthcheck: [
+      'test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\').ok"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
+    ],
+    volume: "  mongo_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         "MONGO_INITDB_ROOT_USERNAME=appuser",
         `MONGO_INITDB_ROOT_PASSWORD=${password}`,
-        `MONGO_URI=mongodb://appuser:${password}@mongodb:27017/appdb?authSource=admin`,
-      ],
-    };
+        `MONGO_URI=mongodb://appuser:${password}@mongodb:${meta.containerPort}/appdb?authSource=admin`,
+      ];
+    },
   },
 
-  redis: (hostPort = 6379) => {
-    const password = generateSecret();
-    return {
-      lines: [
-        "  redis:",
-        "    image: redis:7-alpine",
-        "    restart: unless-stopped",
-        '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
-        "    ports:",
-        `      - "127.0.0.1:\${REDIS_PORT:-${hostPort}}:6379"`,
-        "    volumes:",
-        "      - redis_data:/data",
-        "    networks:",
-        "      - devstack-net",
-      ],
-      volume: "  redis_data:",
-      envLines: [
-        `REDIS_PORT=${hostPort}`,
+  redis: {
+    command:
+      '["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+    environment: ["REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"],
+    volumes: ["redis_data:/data"],
+    healthcheck: [
+      'test: ["CMD-SHELL", \'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep PONG\']',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
+    ],
+    volume: "  redis_data:",
+    buildEnvLines: (meta) => {
+      const password = generateSecret();
+      return [
         `REDIS_PASSWORD=${password}`,
-        `REDIS_URL=redis://:${password}@redis:6379`,
-      ],
-    };
+        `REDIS_URL=redis://:${password}@redis:${meta.containerPort}`,
+      ];
+    },
   },
 };
 
-const AI_COMPOSE_BUILDERS = {
-  ollama: (hostPort = 11434) => ({
-    lines: [
-      "  ollama:",
-      "    image: ollama/ollama:0.5.7",
-      "    restart: unless-stopped",
-      "    ports:",
-      `      - "127.0.0.1:\${OLLAMA_PORT:-${hostPort}}:11434"`,
-      "    volumes:",
-      "      - ollama_data:/root/.ollama",
-      "    networks:",
-      "      - devstack-net",
+const AI_COMPOSE_SPECS = {
+  ollama: {
+    volumes: ["ollama_data:/root/.ollama"],
+    healthcheck: [
+      'test: ["CMD", "ollama", "list"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
     ],
     volume: "  ollama_data:",
-    envLines: [
-      `OLLAMA_PORT=${hostPort}`,
-      "OLLAMA_BASE_URL=http://ollama:11434",
+    buildEnvLines: (meta) => [
+      `OLLAMA_BASE_URL=http://ollama:${meta.containerPort}`,
       "OLLAMA_MODEL=llama3.2:1b",
     ],
-  }),
+  },
 
-  chromadb: (hostPort = 8001) => ({
-    lines: [
-      "  chromadb:",
-      "    image: chromadb/chroma:0.6.3",
-      "    restart: unless-stopped",
-      "    ports:",
-      `      - "127.0.0.1:\${CHROMADB_PORT:-${hostPort}}:8000"`,
-      "    volumes:",
-      "      - chroma_data:/chroma/chroma",
-      "    networks:",
-      "      - devstack-net",
+  chromadb: {
+    volumes: ["chroma_data:/chroma/chroma"],
+    healthcheck: [
+      'test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://localhost:8000/api/v2/heartbeat\')"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
     ],
     volume: "  chroma_data:",
-    envLines: [`CHROMADB_PORT=${hostPort}`, "CHROMA_URL=http://chromadb:8000"],
-  }),
+    buildEnvLines: (meta) => [`CHROMA_URL=http://chromadb:${meta.containerPort}`],
+  },
 
-  "langchain-api": (hostPort = 8100) => ({
-    lines: [
-      "  ai-service:",
-      "    build: ./ai-service",
-      "    restart: unless-stopped",
-      "    ports:",
-      `      - "127.0.0.1:\${AI_SERVICE_PORT:-${hostPort}}:8100"`,
-      "    env_file:",
-      "      - .env",
-      "    volumes:",
-      "      - ./ai-service:/app",
-      "    networks:",
-      "      - devstack-net",
-    ],
+  "langchain-api": {
+    serviceName: "ai-service",
+    build: "./ai-service",
+    envFile: [".env"],
+    volumes: ["./ai-service:/app"],
     volume: null,
-    envLines: [
-      `AI_SERVICE_PORT=${hostPort}`,
+    buildEnvLines: () => [
       "AI_PROVIDER=gemini",
       "GEMINI_API_KEY=your-gemini-api-key",
       "OPENAI_API_KEY=your-openai-api-key",
     ],
-  }),
+  },
 };
+
+function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
+  const serviceName = spec.serviceName || meta.id;
+  const resolvedHostPort = hostPort ?? meta.port;
+  const portMapping = meta.portEnvVar
+    ? `127.0.0.1:\${${meta.portEnvVar}:-${resolvedHostPort}}:${meta.containerPort}`
+    : `127.0.0.1:${resolvedHostPort}:${meta.containerPort}`;
+  const lines = [
+    `  ${serviceName}:`,
+    spec.build ? `    build: ${spec.build}` : `    image: ${meta.image}`,
+    "    restart: unless-stopped",
+  ];
+
+  if (spec.command) {
+    lines.push(`    command: ${spec.command}`);
+  }
+
+  if (spec.environment && spec.environment.length > 0) {
+    lines.push("    environment:");
+    for (const entry of spec.environment) {
+      lines.push(`      ${entry}`);
+    }
+  }
+
+  lines.push("    ports:", `      - "${portMapping}"`);
+
+  if (spec.envFile && spec.envFile.length > 0) {
+    lines.push("    env_file:");
+    for (const entry of spec.envFile) {
+      lines.push(`      - ${entry}`);
+    }
+  }
+
+  if (spec.volumes && spec.volumes.length > 0) {
+    lines.push("    volumes:");
+    for (const entry of spec.volumes) {
+      lines.push(`      - ${entry}`);
+    }
+  }
+
+  if (spec.healthcheck && spec.healthcheck.length > 0) {
+    lines.push("    healthcheck:");
+    for (const entry of spec.healthcheck) {
+      lines.push(`      ${entry}`);
+    }
+  }
+
+  lines.push("    networks:", "      - devstack-net");
+
+  const envLines = [
+    ...(meta.portEnvVar ? [`${meta.portEnvVar}=${resolvedHostPort}`] : []),
+    ...(spec.buildEnvLines ? spec.buildEnvLines(meta) : []),
+  ];
+
+  return {
+    lines,
+    volume: spec.volume ?? null,
+    envLines,
+  };
+}
 
 function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], hostPort = meta.port) {
   const portMapping = meta.portEnvVar
@@ -202,6 +255,9 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (meta.id === "bootstrap") {
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
+  } else if (NODE_SERVICE_IDS.has(meta.id)) {
+    // Preserve container-installed node_modules when host folder is bind-mounted over /app
+    lines.push("      - /app/node_modules");
   }
 
   if (envVars.length > 0) {
@@ -214,7 +270,10 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+      const condition = HEALTHCHECKED_SERVICES.has(dep)
+        ? "service_healthy"
+        : "service_started";
+      lines.push(`      ${dep}:`, `        condition: ${condition}`);
     }
   }
 
@@ -228,14 +287,14 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const envLines = [];
 
   if (database.id !== "none") {
-    const dbSpec = DB_COMPOSE_BUILDERS[database.id](ports.database);
+    const dbSpec = buildCatalogComposeService(database, DB_COMPOSE_SPECS[database.id], ports.database);
     serviceBlocks.push(dbSpec.lines.join("\n"));
     if (dbSpec.volume) volumes.push(dbSpec.volume);
     envLines.push(...dbSpec.envLines);
   }
 
   if (ai.id !== "none") {
-    const aiSpec = AI_COMPOSE_BUILDERS[ai.id](ports.ai);
+    const aiSpec = buildCatalogComposeService(ai, AI_COMPOSE_SPECS[ai.id], ports.ai);
     serviceBlocks.push(aiSpec.lines.join("\n"));
     if (aiSpec.volume) volumes.push(aiSpec.volume);
     envLines.push(...aiSpec.envLines);
@@ -248,11 +307,11 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   const backendEnv = [];
   if (ai.id === "ollama") {
     backendEnv.push(
-      "OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}",
+      `OLLAMA_BASE_URL: \${OLLAMA_BASE_URL:-http://ollama:${ai.containerPort}}`,
       "OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}"
     );
   } else if (ai.id === "chromadb") {
-    backendEnv.push("CHROMA_URL: ${CHROMA_URL:-http://chromadb:8000}");
+    backendEnv.push(`CHROMA_URL: \${CHROMA_URL:-http://chromadb:${ai.containerPort}}`);
   }
 
   if (backend.id !== "none") {
@@ -329,6 +388,83 @@ function buildDevContainer({ projectName, frontend, backend, database, ai, ports
   return JSON.stringify(devcontainer, null, 2) + "\n";
 }
 
+function buildPostgresMigrationRunner() {
+  return `#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+MIGRATIONS_DIR="\${MIGRATIONS_DIR:-\$SCRIPT_DIR/migrations}"
+
+if [ ! -d "$MIGRATIONS_DIR" ]; then
+  echo "Migrations directory not found: $MIGRATIONS_DIR" >&2
+  exit 1
+fi
+
+if [ -z "\${DATABASE_URL:-}" ]; then
+  PGUSER="\${PGUSER:-\${POSTGRES_USER:-appuser}}"
+  PGDATABASE="\${PGDATABASE:-\${POSTGRES_DB:-appdb}}"
+  if [ -z "\${PGPASSWORD:-}" ] && [ -n "\${POSTGRES_PASSWORD:-}" ]; then
+    PGPASSWORD="$POSTGRES_PASSWORD"
+    export PGPASSWORD
+  fi
+  export PGUSER PGDATABASE
+fi
+
+run_psql() {
+  if [ -n "\${DATABASE_URL:-}" ]; then
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "$@"
+  else
+    psql -v ON_ERROR_STOP=1 "$@"
+  fi
+}
+
+run_psql -q <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+SQL
+
+files="$(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)"
+
+if [ -z "$files" ]; then
+  echo "No SQL migration files found in $MIGRATIONS_DIR."
+  exit 0
+fi
+
+printf '%s\\n' "$files" | while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  version="$(basename "$file")"
+
+  applied="$(run_psql -v version="$version" -Atq <<'SQL'
+SELECT 1 FROM schema_migrations WHERE version = :'version' LIMIT 1;
+SQL
+)"
+
+  if [ "$applied" = "1" ]; then
+    echo "Skipping already applied migration: $version"
+    continue
+  fi
+
+  echo "Applying migration: $version"
+  {
+    printf 'BEGIN;\\n'
+    cat "$file"
+    printf '\\nINSERT INTO schema_migrations (version) VALUES (:'"'"'version'"'"');\\nCOMMIT;\\n'
+  } | run_psql -v version="$version" -q
+  echo "Applied migration: $version"
+done
+`;
+}
+
+function buildStarterPostgresMigration() {
+  return `-- 001_initial.sql
+-- Add your initial PostgreSQL DDL statements below.
+-- Apply pending migrations with:
+--   docker compose exec postgres sh /db/migrate.sh
+`;
+}
+
 function buildProjectReadme({ projectName, frontend, backend, database, ai, ports }) {
   const rows = [
     ["Frontend", frontend.label, ports.frontend ? `http://localhost:${ports.frontend}` : "—"],
@@ -338,6 +474,23 @@ function buildProjectReadme({ projectName, frontend, backend, database, ai, port
   ]
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
+
+  const postgresMigrationsSection =
+    database.id === "postgres"
+      ? `
+## Database Migrations
+
+Numbered SQL migrations live in \`db/migrations/\` and are mounted into the \`postgres\` container alongside \`db/migrate.sh\`.
+
+Apply pending migrations against a new or existing \`postgres_data\` volume:
+
+\`\`\`bash
+docker compose exec postgres sh /db/migrate.sh
+\`\`\`
+
+To evolve the schema later without wiping \`postgres_data\`, add a new numbered file such as \`db/migrations/002_add_column.sql\` and re-run the command above. Applied versions are recorded in \`schema_migrations\`, and each migration runs inside a single transaction.
+`
+      : "";
 
   return `# ${projectName}
 
@@ -360,7 +513,7 @@ ${rows}
    docker compose up --build
    \`\`\`
 3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
-`;
+${postgresMigrationsSection}`;
 }
 
 /**
@@ -423,12 +576,20 @@ export function generateStackFiles(rawConfig) {
 
   if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
     Object.assign(files, FRONTEND_TEMPLATES[frontend.id](projectName, context));
+    files["frontend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (backend.id !== "none" && BACKEND_TEMPLATES[backend.id]) {
     Object.assign(files, BACKEND_TEMPLATES[backend.id](projectName, context));
+    files["backend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (ai.id !== "none" && AI_TEMPLATES[ai.id]) {
     Object.assign(files, AI_TEMPLATES[ai.id](projectName, context));
+    files["ai-service/.dockerignore"] = DOCKERIGNORE_CONTENT;
+  }
+
+  if (database.id === "postgres") {
+    files["db/migrate.sh"] = buildPostgresMigrationRunner();
+    files["db/migrations/001_initial.sql"] = buildStarterPostgresMigration();
   }
 
   return files;
