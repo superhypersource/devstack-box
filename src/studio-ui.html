@@ -1,267 +1,1210 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
-    <title>DevStack Studio — Container & AI Stack Builder</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#08872b" />
+    <title>DevStack Studio — Container &amp; AI Stack Builder</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Mona+Sans:wght@400;450;500;550;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("devstack-studio-theme");
+          var preferred =
+            stored === "dark" || stored === "light"
+              ? stored
+              : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
+          document.documentElement.setAttribute("data-theme", preferred);
+        } catch {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
     <style>
+      /* GitHub Design Language Tokens (https://getdesign.md/github/design-md) */
+      :root,
+      [data-theme="light"] {
+        --gh-canvas: #ffffff;
+        --gh-surface-soft: #f2f5f3;
+        --gh-grid-line: #e7ebe9;
+        --gh-control-fill: #f0f0f0;
+        --gh-control-fill-hover: #e5e9e6;
+        --gh-hairline: #d2d9d4;
+        --gh-hairline-soft: #e4ebe6;
+        --gh-hairline-strong: #b6bfb8;
+        --gh-ink: #000000;
+        --gh-ink-body: #1f2328;
+        --gh-ink-muted: #58635b;
+
+        --gh-green: #08872b;
+        --gh-green-hover: #067324;
+        --gh-on-primary: #ffffff;
+        --gh-green-rule: #0d6731;
+        --gh-green-soft: #e9f6ec;
+        --gh-green-border: #a7dbb5;
+
+        --gh-link: #0055d5;
+
+        --gh-warn-bg: #fff8e6;
+        --gh-warn-border: #d4a72c;
+        --gh-warn-ink: #7a4f01;
+        --gh-warn-btn-bg: #9a6700;
+        --gh-warn-btn-ink: #ffffff;
+
+        --gh-err-bg: #ffebe9;
+        --gh-err-border: #e5938e;
+        --gh-err-ink: #b91c1c;
+
+        --gh-focus-ring: #08872b;
+        --gh-code-bg: #f2f5f3;
+        --gh-scroll-track: #f2f5f3;
+        --gh-scroll-thumb: #b6bfb8;
+        --gh-scroll-thumb-hover: #8c9790;
+
+        --gh-font-sans: "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        --gh-font-mono: "Mona Sans Mono", "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+        --gh-radius-cell: 0px;
+        --gh-radius-control: 6px;
+        --gh-radius-card: 8px;
+        --gh-radius-tile: 12px;
+        --gh-radius-pill: 9999px;
+      }
+
+      [data-theme="dark"] {
+        --gh-canvas: #000000;
+        --gh-surface-soft: #0f1511;
+        --gh-grid-line: #191f1b;
+        --gh-control-fill: #1f1f1f;
+        --gh-control-fill-hover: #2a2f2c;
+        --gh-hairline: #191f1b;
+        --gh-hairline-soft: #191f1b;
+        --gh-hairline-strong: #353d37;
+        --gh-ink: #ffffff;
+        --gh-ink-body: #f0f6fc;
+        --gh-ink-muted: #a4aea6;
+
+        --gh-green: #08872b;
+        --gh-green-hover: #0a9d33;
+        --gh-on-primary: #ffffff;
+        --gh-green-rule: #5fed83;
+        --gh-green-soft: #0d2214;
+        --gh-green-border: #1e4d2b;
+
+        --gh-link: #a2daff;
+
+        --gh-warn-bg: #221a06;
+        --gh-warn-border: #6c510a;
+        --gh-warn-ink: #f5cc62;
+        --gh-warn-btn-bg: #d4a72c;
+        --gh-warn-btn-ink: #000000;
+
+        --gh-err-bg: #260d0e;
+        --gh-err-border: #6e2629;
+        --gh-err-ink: #ff8e88;
+
+        --gh-focus-ring: #5fed83;
+        --gh-code-bg: #0f1511;
+        --gh-scroll-track: #0f1511;
+        --gh-scroll-thumb: #353d37;
+        --gh-scroll-thumb-hover: #4e5951;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100vh;
+        background: var(--gh-canvas);
+        color: var(--gh-ink-body);
+        font-family: var(--gh-font-sans);
+        font-weight: 400;
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      h1,
+      h2,
+      h3 {
+        margin: 0;
+        color: var(--gh-ink);
+        font-weight: 480;
+        letter-spacing: -0.02em;
+      }
+
+      p,
+      ul,
+      dl,
+      dd,
+      dt {
+        margin: 0;
+      }
+
+      button,
+      input,
+      select,
+      textarea {
+        font-family: inherit;
+        color: inherit;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      a {
+        color: var(--gh-link);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--gh-focus-ring);
+        outline-offset: 2px;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .whitespace-nowrap {
+        white-space: nowrap;
+      }
+
+      .whitespace-pre {
+        white-space: pre;
+      }
+
+      .overflow-x-auto {
+        overflow-x: auto;
+      }
+
+      .truncate {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .overflow-hidden {
+        overflow: hidden;
+      }
+
+      .flex-wrap {
+        flex-wrap: wrap;
+      }
+
+      .gap-3 {
+        gap: 12px;
+      }
+
+      /* Top Header Band (0px radius hairline cell with 2px green rule) */
+      .studio-header {
+        border-top: 2px solid var(--gh-green-rule);
+        border-bottom: 1px solid var(--gh-hairline);
+        background: var(--gh-canvas);
+        padding: 12px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-radius: var(--gh-radius-cell);
+      }
+
+      .brand-group {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .icon-tile {
+        width: 36px;
+        height: 36px;
+        border-radius: var(--gh-radius-tile);
+        background: var(--gh-surface-soft);
+        border: 1px solid var(--gh-hairline);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--gh-green-rule);
+        font-family: var(--gh-font-mono);
+        font-weight: 600;
+        font-size: 13px;
+        flex-shrink: 0;
+      }
+
+      .brand-title {
+        font-size: 18px;
+        font-weight: 480;
+        line-height: 1.2;
+        color: var(--gh-ink);
+      }
+
+      .brand-eyebrow {
+        margin-top: 2px;
+        font-family: var(--gh-font-mono);
+        font-size: 11px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--gh-ink-muted);
+      }
+
+      .eyebrow-cursor {
+        color: var(--gh-green-rule);
+        font-weight: 600;
+        margin-right: 4px;
+      }
+
+      .header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      /* Buttons (6px radius, flat elevation) */
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: var(--gh-radius-control);
+        padding: 7px 12px;
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.25;
+        border: 1px solid transparent;
+        transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: var(--gh-green);
+        color: var(--gh-on-primary);
+        border-color: var(--gh-green);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--gh-green-hover);
+        border-color: var(--gh-green-hover);
+      }
+
+      .btn-secondary {
+        background: var(--gh-control-fill);
+        color: var(--gh-ink-body);
+        border-color: var(--gh-hairline-strong);
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background: var(--gh-control-fill-hover);
+        color: var(--gh-ink);
+      }
+
+      .btn-warn {
+        background: var(--gh-warn-btn-bg);
+        color: var(--gh-warn-btn-ink);
+        border-color: var(--gh-warn-btn-bg);
+        font-weight: 550;
+      }
+
+      .btn-warn:hover:not(:disabled) {
+        opacity: 0.92;
+      }
+
+      .btn-full {
+        width: 100%;
+        padding: 9px 14px;
+        font-size: 13px;
+      }
+
+      .btn-sm {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+
+      .theme-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border-radius: var(--gh-radius-pill);
+        padding: 6px 12px;
+        font-family: var(--gh-font-mono);
+        font-size: 11.5px;
+        font-weight: 500;
+        background: var(--gh-control-fill);
+        color: var(--gh-ink-body);
+        border: 1px solid var(--gh-hairline-strong);
+        transition: background-color 0.12s ease, color 0.12s ease;
+      }
+
+      .theme-toggle:hover {
+        background: var(--gh-control-fill-hover);
+        color: var(--gh-ink);
+      }
+
+      /* Conflict Banner (0px radius hairline band) */
+      .conflict-bar {
+        border-bottom: 1px solid var(--gh-warn-border);
+        background: var(--gh-warn-bg);
+        padding: 12px 20px;
+        border-radius: var(--gh-radius-cell);
+      }
+
+      .conflict-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .conflict-title {
+        font-size: 12.5px;
+        font-weight: 550;
+        color: var(--gh-warn-ink);
+        margin-bottom: 6px;
+      }
+
+      .conflict-list {
+        list-style: none;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-family: var(--gh-font-mono);
+        font-size: 11.5px;
+      }
+
+      .conflict-chip {
+        border-radius: var(--gh-radius-pill);
+        border: 1px solid var(--gh-warn-border);
+        background: var(--gh-canvas);
+        color: var(--gh-warn-ink);
+        padding: 2px 9px;
+      }
+
+      .conflict-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      /* Main Hairline Grid Layout (0px radius cells) */
+      .studio-main {
+        display: grid;
+        grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr);
+        min-height: calc(100vh - 67px);
+      }
+
+      .controls-rail {
+        border-right: 1px solid var(--gh-hairline);
+        background: var(--gh-canvas);
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        overflow-y: auto;
+      }
+
+      /* Primary Navigation Tabs */
+      .tab-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        border-bottom: 1px solid var(--gh-hairline);
+        padding-bottom: 14px;
+      }
+
+      .tab-btn {
+        border-radius: var(--gh-radius-control);
+        padding: 6px 12px;
+        font-size: 12.5px;
+        font-weight: 500;
+        border: 1px solid var(--gh-hairline);
+        background: var(--gh-control-fill);
+        color: var(--gh-ink-body);
+        transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .tab-btn:hover {
+        background: var(--gh-control-fill-hover);
+        color: var(--gh-ink);
+      }
+
+      .tab-btn.is-active {
+        background: var(--gh-green);
+        border-color: var(--gh-green);
+        color: var(--gh-on-primary);
+        font-weight: 550;
+      }
+
+      /* Mode Switcher */
+      .mode-switch {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        padding: 3px;
+        gap: 4px;
+        border-radius: var(--gh-radius-card);
+        background: var(--gh-surface-soft);
+        border: 1px solid var(--gh-hairline);
+      }
+
+      .mode-switch-btn {
+        border: 1px solid transparent;
+        border-radius: var(--gh-radius-control);
+        padding: 6px 10px;
+        font-size: 12.5px;
+        font-weight: 500;
+        background: transparent;
+        color: var(--gh-ink-muted);
+        transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      }
+
+      .mode-switch-btn:hover {
+        color: var(--gh-ink);
+      }
+
+      .mode-switch-btn.is-active {
+        background: var(--gh-canvas);
+        border-color: var(--gh-hairline-strong);
+        color: var(--gh-ink);
+        font-weight: 550;
+      }
+
+      /* Form Controls & Fields */
+      .panel-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .field-group {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .field-label {
+        font-family: var(--gh-font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--gh-ink-muted);
+      }
+
+      .field-control {
+        width: 100%;
+        border-radius: var(--gh-radius-control);
+        border: 1px solid var(--gh-hairline-strong);
+        background: var(--gh-canvas);
+        color: var(--gh-ink);
+        padding: 8px 10px;
+        font-size: 13px;
+        line-height: 1.4;
+        transition: border-color 0.12s ease;
+      }
+
+      .field-control::placeholder {
+        color: var(--gh-ink-muted);
+      }
+
+      .field-control:focus {
+        border-color: var(--gh-green-rule);
+      }
+
+      .field-control:disabled {
+        opacity: 0.55;
+        background: var(--gh-surface-soft);
+        cursor: not-allowed;
+      }
+
+      textarea.field-control {
+        resize: vertical;
+        min-height: 78px;
+      }
+
+      .grid-two {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      /* Flat Hairline Cards (8px radius, no drop shadow) */
+      .gh-card {
+        border-radius: var(--gh-radius-card);
+        border: 1px solid var(--gh-hairline);
+        background: var(--gh-surface-soft);
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .gh-card-accent {
+        border-top: 2px solid var(--gh-green-rule);
+      }
+
+      .card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--gh-hairline-soft);
+      }
+
+      .card-eyebrow {
+        font-family: var(--gh-font-mono);
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--gh-ink);
+      }
+
+      .card-hint {
+        font-family: var(--gh-font-mono);
+        font-size: 11px;
+        color: var(--gh-ink-muted);
+      }
+
+      /* Pills (9999px radius) */
+      .gh-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border-radius: var(--gh-radius-pill);
+        padding: 2px 9px;
+        font-family: var(--gh-font-mono);
+        font-size: 10.5px;
+        font-weight: 500;
+        border: 1px solid var(--gh-hairline);
+        background: var(--gh-canvas);
+        color: var(--gh-ink-muted);
+      }
+
+      .gh-pill-green {
+        background: var(--gh-green-soft);
+        border-color: var(--gh-green-border);
+        color: var(--gh-green-rule);
+      }
+
+      .gh-pill-err {
+        background: var(--gh-err-bg);
+        border-color: var(--gh-err-border);
+        color: var(--gh-err-ink);
+      }
+
+      /* Definition List for Pack Summary */
+      .pack-dl {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 12.5px;
+      }
+
+      .pack-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .pack-dt {
+        color: var(--gh-ink-muted);
+      }
+
+      .pack-dd {
+        font-family: var(--gh-font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--gh-ink);
+        text-align: right;
+      }
+
+      .pack-footer {
+        padding-top: 10px;
+        border-top: 1px solid var(--gh-hairline-soft);
+      }
+
+      /* Preflight Checks */
+      .preflight-summary {
+        margin-top: 3px;
+        font-size: 12px;
+        color: var(--gh-ink-muted);
+      }
+
+      .preflight-summary.is-ok {
+        color: var(--gh-green-rule);
+      }
+
+      .preflight-summary.is-warn {
+        color: var(--gh-warn-ink);
+      }
+
+      .preflight-summary.is-err {
+        color: var(--gh-err-ink);
+      }
+
+      .preflight-checks {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .preflight-row {
+        border-radius: var(--gh-radius-control);
+        border: 1px solid var(--gh-hairline);
+        background: var(--gh-canvas);
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .preflight-row-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .preflight-name {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--gh-ink);
+      }
+
+      .preflight-detail {
+        font-size: 11.5px;
+        color: var(--gh-ink-muted);
+      }
+
+      .preflight-fix {
+        font-size: 11.5px;
+        color: var(--gh-warn-ink);
+      }
+
+      .preflight-ports {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      /* Rationale & Scan Results */
+      .rationale-list {
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12.5px;
+        color: var(--gh-ink-body);
+      }
+
+      .scan-results {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 12.5px;
+        color: var(--gh-ink-body);
+      }
+
+      .scan-signals {
+        font-family: var(--gh-font-mono);
+        font-size: 12px;
+        font-weight: 550;
+        color: var(--gh-green-rule);
+      }
+
+      .scan-heading {
+        margin-top: 4px;
+        font-family: var(--gh-font-mono);
+        font-size: 11.5px;
+        font-weight: 550;
+        color: var(--gh-warn-ink);
+      }
+
+      /* Shared Project Name & Status */
+      .project-footer {
+        border-top: 1px solid var(--gh-hairline);
+        padding-top: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .status-msg {
+        font-family: var(--gh-font-mono);
+        font-size: 12px;
+        min-height: 18px;
+        color: var(--gh-green-rule);
+      }
+
+      .status-msg.is-error {
+        color: var(--gh-err-ink);
+      }
+
+      /* Right Split-Screen Preview (Hairline Grid Cells) */
+      .preview-section {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        background: var(--gh-canvas);
+      }
+
+      .active-bundle-bar {
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--gh-hairline);
+        background: var(--gh-surface-soft);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+        font-size: 12px;
+        color: var(--gh-ink-muted);
+      }
+
+      .bundle-source {
+        color: var(--gh-ink);
+        font-weight: 550;
+      }
+
+      .bundle-sep {
+        margin: 0 6px;
+        color: var(--gh-hairline-strong);
+      }
+
+      .bundle-detail {
+        font-family: var(--gh-font-mono);
+        color: var(--gh-green-rule);
+        font-weight: 550;
+      }
+
+      .preview-grid {
+        flex: 1;
+        display: grid;
+        grid-template-columns: minmax(200px, 4fr) minmax(0, 8fr);
+        min-height: 0;
+        min-width: 0;
+      }
+
+      .file-rail {
+        border-right: 1px solid var(--gh-hairline);
+        background: var(--gh-surface-soft);
+        padding: 16px;
+        min-width: 0;
+      }
+
+      .file-rail-heading {
+        font-family: var(--gh-font-mono);
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--gh-ink-muted);
+        margin-bottom: 10px;
+      }
+
+      .file-list {
+        list-style: none;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .file-item-btn {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 6px 8px;
+        border-radius: var(--gh-radius-control);
+        border: 1px solid transparent;
+        background: transparent;
+        font-family: var(--gh-font-mono);
+        font-size: 12px;
+        color: var(--gh-ink-body);
+        transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .file-item-btn:hover {
+        background: var(--gh-control-fill);
+        color: var(--gh-ink);
+      }
+
+      .file-item-btn.is-active {
+        background: var(--gh-canvas);
+        border-color: var(--gh-hairline-strong);
+        color: var(--gh-green-rule);
+        font-weight: 550;
+      }
+
+      .file-preview-pane {
+        padding: 16px 20px;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        background: var(--gh-canvas);
+      }
+
+      .file-preview-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .active-file-path {
+        font-family: var(--gh-font-mono);
+        font-size: 12.5px;
+        font-weight: 550;
+        color: var(--gh-ink);
+      }
+
+      .code-pre {
+        flex: 1;
+        margin: 0;
+        overflow-y: auto;
+        border-radius: var(--gh-radius-card);
+        border: 1px solid var(--gh-hairline);
+        background: var(--gh-code-bg);
+        padding: 16px;
+        font-family: var(--gh-font-mono);
+        font-size: 12px;
+        line-height: 1.55;
+        color: var(--gh-ink-body);
+      }
+
       .code-scroll::-webkit-scrollbar {
         height: 6px;
         width: 6px;
       }
+
       .code-scroll::-webkit-scrollbar-track {
-        background: #0f172a;
+        background: var(--gh-scroll-track);
         border-radius: 9999px;
       }
+
       .code-scroll::-webkit-scrollbar-thumb {
-        background: #334155;
+        background: var(--gh-scroll-thumb);
         border-radius: 9999px;
       }
+
       .code-scroll::-webkit-scrollbar-thumb:hover {
-        background: #475569;
+        background: var(--gh-scroll-thumb-hover);
+      }
+
+      .spinner-icon {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        animation: gh-spin 0.8s linear infinite;
+      }
+
+      @keyframes gh-spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @media (max-width: 1024px) {
+        .studio-main {
+          grid-template-columns: 1fr;
+        }
+        .controls-rail {
+          border-right: none;
+          border-bottom: 1px solid var(--gh-hairline);
+        }
+      }
+
+      @media (max-width: 767px) {
+        .preview-grid {
+          grid-template-columns: 1fr;
+        }
+        .file-rail {
+          border-right: none;
+          border-bottom: 1px solid var(--gh-hairline);
+        }
+        .grid-two {
+          grid-template-columns: 1fr;
+        }
       }
     </style>
   </head>
-  <body class="min-h-screen bg-slate-950 text-slate-100">
-    <header class="border-b border-slate-800 bg-slate-900/80 px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-bold text-sky-400">DevStack Studio</h1>
-        <p class="text-xs text-slate-400">Idea-to-Container &bull; Repo Bundler &bull; DevContainer Builder</p>
+  <body>
+    <header class="studio-header flex-wrap gap-3">
+      <div class="brand-group">
+        <span class="icon-tile" aria-hidden="true">&gt;_</span>
+        <div>
+          <h1 class="brand-title">DevStack Studio</h1>
+          <p class="brand-eyebrow">
+            <span class="eyebrow-cursor" aria-hidden="true">//</span>Idea-to-Container &bull; Repo Bundler &bull; DevContainer Builder
+          </p>
+        </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <button id="download-btn" type="button" class="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700 transition-colors">
+      <div class="header-actions">
+        <button id="theme-toggle-btn" type="button" class="theme-toggle whitespace-nowrap" aria-label="Toggle light or dark theme">
+          <span id="theme-toggle-label">Dark mode</span>
+        </button>
+        <button id="download-btn" type="button" class="btn btn-secondary whitespace-nowrap">
           Download JSON Bundle
         </button>
-        <button id="write-btn" type="button" class="whitespace-nowrap inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+        <button id="write-btn" type="button" class="btn btn-primary whitespace-nowrap">
           Write Project to Disk
         </button>
       </div>
     </header>
 
-    <div id="conflict-bar" role="alert" class="hidden border-b border-amber-500/40 bg-amber-950/80 px-6 py-3">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div class="space-y-1">
-          <p id="conflict-title" class="text-xs font-semibold text-amber-200">
+    <div id="conflict-bar" role="alert" class="conflict-bar hidden">
+      <div class="conflict-inner">
+        <div>
+          <p id="conflict-title" class="conflict-title">
             Existing files would be overwritten. Confirm to replace them:
           </p>
-          <ul id="conflict-list" class="flex flex-wrap gap-1.5 text-xs font-mono text-amber-100"></ul>
+          <ul id="conflict-list" class="conflict-list"></ul>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button id="conflict-cancel-btn" type="button" class="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
+        <div class="conflict-actions">
+          <button id="conflict-cancel-btn" type="button" class="btn btn-secondary btn-sm">
             Cancel
           </button>
-          <button id="conflict-confirm-btn" type="button" class="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300">
+          <button id="conflict-confirm-btn" type="button" class="btn btn-warn btn-sm">
             Overwrite Files
           </button>
         </div>
       </div>
     </div>
 
-    <main class="grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-73px)]">
+    <main class="studio-main">
       <!-- Left Controls -->
-      <section class="lg:col-span-5 border-r border-slate-800 p-5 space-y-5 overflow-y-auto">
-        <div class="flex gap-2 border-b border-slate-800 pb-3">
-          <button data-tab="idea" class="tab-btn rounded-lg bg-sky-500 text-slate-950 px-3 py-1.5 text-xs font-semibold">Idea Mode</button>
-          <button data-tab="custom" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Stack Builder</button>
-          <button data-tab="scan" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Repo Scanner</button>
+      <section class="controls-rail">
+        <div class="tab-bar" role="tablist" aria-label="Studio Workflow Mode">
+          <button data-tab="idea" type="button" role="tab" aria-selected="true" class="tab-btn is-active">Idea Mode</button>
+          <button data-tab="custom" type="button" role="tab" aria-selected="false" class="tab-btn">Stack Builder</button>
+          <button data-tab="scan" type="button" role="tab" aria-selected="false" class="tab-btn">Repo Scanner</button>
         </div>
 
         <!-- Idea Panel -->
-        <div id="panel-idea" class="space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Describe your app idea (English / Hinglish)</label>
-          <textarea id="idea-input" rows="3" placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus:border-sky-500 focus:outline-none"></textarea>
-          <button id="plan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+        <div id="panel-idea" class="panel-stack">
+          <div class="field-group">
+            <label class="field-label" for="idea-input">Describe your app idea (English / Hinglish)</label>
+            <textarea
+              id="idea-input"
+              rows="3"
+              placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
+              class="field-control"
+            ></textarea>
+          </div>
+          <button id="plan-btn" type="button" class="btn btn-primary btn-full">
             Plan &amp; Generate Container Stack
           </button>
-          <ul id="rationale-list" class="space-y-1 text-xs text-slate-300 list-disc pl-4"></ul>
+          <ul id="rationale-list" class="rationale-list"></ul>
         </div>
 
         <!-- Custom Builder Panel -->
-        <div id="panel-custom" class="hidden space-y-4">
+        <div id="panel-custom" class="panel-stack hidden">
           <!-- Two-button mode switch -->
-          <div aria-label="Stack Configuration Mode" class="grid grid-cols-2 p-1 rounded-lg bg-slate-900 border border-slate-800" role="tablist">
-            <button id="mode-custom-btn" type="button" role="tab" aria-selected="true"
-              class="mode-switch-btn py-1.5 px-3 rounded-md text-xs font-semibold bg-sky-500 text-slate-950 transition-colors">
+          <div aria-label="Stack Configuration Mode" class="mode-switch" role="tablist">
+            <button id="mode-custom-btn" type="button" role="tab" aria-selected="true" class="mode-switch-btn is-active">
               Custom Stack
             </button>
-            <button id="mode-pack-btn" type="button" role="tab" aria-selected="false"
-              class="mode-switch-btn py-1.5 px-3 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors">
+            <button id="mode-pack-btn" type="button" role="tab" aria-selected="false" class="mode-switch-btn">
               Business Pack
             </button>
           </div>
 
           <!-- Custom Stack Mode Fields (full-width vertical layout) -->
-          <div id="custom-stack-panel" class="space-y-3">
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="preset-select">Quick Preset</label>
-              <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+          <div id="custom-stack-panel" class="panel-stack">
+            <div class="field-group">
+              <label class="field-label" for="preset-select">Quick Preset</label>
+              <select id="preset-select" class="field-control"></select>
             </div>
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="sel-frontend">Frontend</label>
-              <select id="sel-frontend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+            <div class="field-group">
+              <label class="field-label" for="sel-frontend">Frontend</label>
+              <select id="sel-frontend" class="field-control"></select>
             </div>
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="sel-backend">Backend</label>
-              <select id="sel-backend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+            <div class="field-group">
+              <label class="field-label" for="sel-backend">Backend</label>
+              <select id="sel-backend" class="field-control"></select>
             </div>
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="sel-database">Database</label>
-              <select id="sel-database" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+            <div class="field-group">
+              <label class="field-label" for="sel-database">Database</label>
+              <select id="sel-database" class="field-control"></select>
             </div>
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="sel-ai">AI Layer</label>
-              <select id="sel-ai" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+            <div class="field-group">
+              <label class="field-label" for="sel-ai">AI Layer</label>
+              <select id="sel-ai" class="field-control"></select>
             </div>
           </div>
 
           <!-- Business Pack Mode Fields -->
-          <div id="business-pack-panel" class="hidden space-y-4">
-            <div>
-              <label class="block text-xs text-slate-400 mb-1" for="pack-select">Business Pack (White-Label)</label>
-              <select id="pack-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+          <div id="business-pack-panel" class="panel-stack hidden">
+            <div class="field-group">
+              <label class="field-label" for="pack-select">Business Pack (White-Label)</label>
+              <select id="pack-select" class="field-control"></select>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs text-slate-400 mb-1" for="brand-name">Business Brand Name</label>
-                <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none" />
+            <div class="grid-two">
+              <div class="field-group">
+                <label class="field-label" for="brand-name">Business Brand Name</label>
+                <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic" class="field-control" />
               </div>
-              <div>
-                <label class="block text-xs text-slate-400 mb-1" for="contact-phone">Contact / Phone</label>
-                <input id="contact-phone" type="text" placeholder="e.g. +91-98000-00001"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none" />
+              <div class="field-group">
+                <label class="field-label" for="contact-phone">Contact / Phone</label>
+                <input id="contact-phone" type="text" placeholder="e.g. +91-98000-00001" class="field-control" />
               </div>
             </div>
 
             <!-- Read-only Included Pack Stack summary card -->
-            <section id="pack-stack-summary" class="rounded-lg bg-slate-900/70 border border-slate-800 p-3.5 space-y-2.5">
-              <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-                <h2 class="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Included Pack Stack</h2>
-                <span class="text-[10px] font-medium text-sky-400 bg-sky-400/10 px-2 py-0.5 rounded">Pre-configured</span>
+            <section id="pack-stack-summary" class="gh-card gh-card-accent">
+              <div class="card-header">
+                <h2 class="card-eyebrow"><span class="eyebrow-cursor" aria-hidden="true">_</span>Included Pack Stack</h2>
+                <span class="gh-pill gh-pill-green">Pre-configured</span>
               </div>
-              <dl class="space-y-2 text-xs">
-                <div class="flex items-center justify-between gap-2">
-                  <dt class="text-slate-400">Frontend</dt>
-                  <dd id="pack-summary-frontend" class="text-slate-200 font-medium text-right"></dd>
+              <dl class="pack-dl">
+                <div class="pack-row">
+                  <dt class="pack-dt">Frontend</dt>
+                  <dd id="pack-summary-frontend" class="pack-dd"></dd>
                 </div>
-                <div class="flex items-center justify-between gap-2">
-                  <dt class="text-slate-400">Backend</dt>
-                  <dd id="pack-summary-backend" class="text-slate-200 font-medium text-right"></dd>
+                <div class="pack-row">
+                  <dt class="pack-dt">Backend</dt>
+                  <dd id="pack-summary-backend" class="pack-dd"></dd>
                 </div>
-                <div class="flex items-center justify-between gap-2">
-                  <dt class="text-slate-400">Database</dt>
-                  <dd id="pack-summary-database" class="text-slate-200 font-medium text-right"></dd>
+                <div class="pack-row">
+                  <dt class="pack-dt">Database</dt>
+                  <dd id="pack-summary-database" class="pack-dd"></dd>
                 </div>
-                <div class="flex items-center justify-between gap-2">
-                  <dt class="text-slate-400">AI Layer</dt>
-                  <dd id="pack-summary-ai" class="text-slate-200 font-medium text-right"></dd>
+                <div class="pack-row">
+                  <dt class="pack-dt">AI Layer</dt>
+                  <dd id="pack-summary-ai" class="pack-dd"></dd>
                 </div>
               </dl>
-              <div class="pt-1.5 border-t border-slate-800">
-                <button id="customize-pack-btn" type="button"
-                  class="w-full py-1.5 px-3 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors">
+              <div class="pack-footer">
+                <button id="customize-pack-btn" type="button" class="btn btn-secondary btn-full btn-sm">
                   Customize Stack Instead
                 </button>
               </div>
             </section>
           </div>
-          <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-3 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-slate-300">Host Port Overrides</span>
-              <span class="text-[11px] text-slate-500">Leave blank for default</span>
+
+          <div class="gh-card">
+            <div class="card-header">
+              <span class="card-eyebrow">Host Port Overrides</span>
+              <span class="card-hint">Leave blank for default</span>
             </div>
-            <div class="grid grid-cols-2 gap-2">
-              <div>
-                <label class="block text-[11px] text-slate-400 mb-1" for="port-frontend">Frontend Port</label>
-                <input id="port-frontend" type="number" min="1" max="65535" placeholder="3000"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+            <div class="grid-two">
+              <div class="field-group">
+                <label class="field-label" for="port-frontend">Frontend Port</label>
+                <input id="port-frontend" type="number" min="1" max="65535" placeholder="3000" class="field-control" />
               </div>
-              <div>
-                <label class="block text-[11px] text-slate-400 mb-1" for="port-backend">Backend Port</label>
-                <input id="port-backend" type="number" min="1" max="65535" placeholder="8000"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              <div class="field-group">
+                <label class="field-label" for="port-backend">Backend Port</label>
+                <input id="port-backend" type="number" min="1" max="65535" placeholder="8000" class="field-control" />
               </div>
-              <div>
-                <label class="block text-[11px] text-slate-400 mb-1" for="port-database">Database Port</label>
-                <input id="port-database" type="number" min="1" max="65535" placeholder="5432"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              <div class="field-group">
+                <label class="field-label" for="port-database">Database Port</label>
+                <input id="port-database" type="number" min="1" max="65535" placeholder="5432" class="field-control" />
               </div>
-              <div>
-                <label class="block text-[11px] text-slate-400 mb-1" for="port-ai">AI Port</label>
-                <input id="port-ai" type="number" min="1" max="65535" placeholder="11434"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white" />
+              <div class="field-group">
+                <label class="field-label" for="port-ai">AI Port</label>
+                <input id="port-ai" type="number" min="1" max="65535" placeholder="11434" class="field-control" />
               </div>
             </div>
           </div>
-          <button id="generate-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+
+          <button id="generate-btn" type="button" class="btn btn-primary btn-full">
             Generate Preview
           </button>
         </div>
 
         <!-- Repo Scanner Panel -->
-        <div id="panel-scan" class="hidden space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
-          <input id="scan-path" type="text" placeholder="./my-project or owner/repo"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
-          <button id="scan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+        <div id="panel-scan" class="panel-stack hidden">
+          <div class="field-group">
+            <label class="field-label" for="scan-path">Local Path or GitHub URL / owner/repo</label>
+            <input id="scan-path" type="text" placeholder="./my-project or owner/repo" class="field-control" />
+          </div>
+          <button id="scan-btn" type="button" class="btn btn-primary btn-full">
             Scan Repo &amp; Build Bundle
           </button>
-          <div id="scan-results" class="space-y-2 text-xs text-slate-300"></div>
+          <div id="scan-results" class="scan-results"></div>
         </div>
 
         <!-- Environment Preflight Status Panel -->
-        <div id="preflight-panel" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-          <div class="flex items-center justify-between gap-2">
+        <div id="preflight-panel" class="gh-card gh-card-accent">
+          <div class="card-header">
             <div>
-              <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Environment Preflight</h2>
-              <p id="preflight-summary" class="text-[11px] text-slate-400">Checking Docker, Compose, and host ports...</p>
+              <h2 class="card-eyebrow"><span class="eyebrow-cursor" aria-hidden="true">_</span>Environment Preflight</h2>
+              <p id="preflight-summary" class="preflight-summary">Checking Docker, Compose, and host ports...</p>
             </div>
-            <button id="preflight-btn" type="button"
-              class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700">
+            <button id="preflight-btn" type="button" class="btn btn-secondary btn-sm whitespace-nowrap">
               Check Environment
             </button>
           </div>
-          <div id="preflight-checks" class="space-y-1.5 text-xs"></div>
-          <div id="preflight-ports" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+          <div id="preflight-checks" class="preflight-checks"></div>
+          <div id="preflight-ports" class="preflight-ports"></div>
         </div>
 
         <!-- Shared Project Name & Status -->
-        <div class="border-t border-slate-800 pt-4 space-y-2">
-          <label class="block text-xs text-slate-400" for="project-name">Project Name</label>
-          <input id="project-name" type="text" value="my-devstack"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" />
-          <p id="status-msg" class="text-xs text-emerald-400 min-h-[1rem]"></p>
+        <div class="project-footer">
+          <div class="field-group">
+            <label class="field-label" for="project-name">Project Name</label>
+            <input id="project-name" type="text" value="my-devstack" class="field-control" />
+          </div>
+          <p id="status-msg" class="status-msg"></p>
         </div>
       </section>
 
       <!-- Right Split-Screen Preview -->
-      <section class="lg:col-span-7 flex flex-col min-w-0">
+      <section class="preview-section">
         <!-- Active Bundle Banner -->
-        <div id="active-bundle-bar" class="px-5 py-2 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between shrink-0">
-          <p class="text-xs text-slate-400">
-            Active bundle: <span id="active-bundle-source" class="text-slate-200 font-medium">Custom Stack</span>
-            <span class="text-slate-500 mx-1">&middot;</span>
-            <span id="active-bundle-detail" class="text-sky-400 font-medium">my-devstack</span>
+        <div id="active-bundle-bar" class="active-bundle-bar">
+          <p>
+            Active bundle: <span id="active-bundle-source" class="bundle-source">Custom Stack</span>
+            <span class="bundle-sep">&middot;</span>
+            <span id="active-bundle-detail" class="bundle-detail">my-devstack</span>
           </p>
         </div>
 
-        <div class="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 min-w-0">
-          <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4 min-w-0">
-            <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Generated Files</h2>
-            <ul id="file-list" class="space-y-1 text-xs"></ul>
+        <div class="preview-grid">
+          <div class="file-rail">
+            <h2 class="file-rail-heading"><span class="eyebrow-cursor" aria-hidden="true">_</span>Generated Files</h2>
+            <ul id="file-list" class="file-list"></ul>
           </div>
-          <div id="file-preview-pane" class="md:col-span-8 p-4 flex flex-col min-w-0">
-            <div class="flex items-center justify-between gap-2 mb-2">
-              <span id="active-file" class="text-xs font-mono text-sky-400 truncate">Select a file</span>
-              <button id="copy-btn" type="button" disabled class="shrink-0 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+          <div id="file-preview-pane" class="file-preview-pane">
+            <div class="file-preview-head">
+              <span id="active-file" class="active-file-path truncate">Select a file</span>
+              <button id="copy-btn" type="button" disabled class="btn btn-secondary btn-sm whitespace-nowrap">
                 Copy
               </button>
             </div>
-            <pre id="file-content" class="code-scroll flex-1 overflow-x-auto overflow-y-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre"></pre>
+            <pre id="file-content" class="code-pre code-scroll overflow-x-auto whitespace-pre"></pre>
           </div>
         </div>
       </section>
@@ -288,6 +1231,27 @@
         idea: "Idea Mode",
         scan: "Repo Scanner",
       };
+
+      function syncThemeToggleLabel() {
+        const theme = document.documentElement.getAttribute("data-theme") || "light";
+        const label = document.getElementById("theme-toggle-label");
+        if (label) {
+          label.textContent = theme === "dark" ? "Light mode" : "Dark mode";
+        }
+      }
+
+      document.getElementById("theme-toggle-btn").addEventListener("click", () => {
+        const current = document.documentElement.getAttribute("data-theme") || "light";
+        const next = current === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try {
+          localStorage.setItem("devstack-studio-theme", next);
+        } catch {
+          // ignore storage errors
+        }
+        syncThemeToggleLabel();
+      });
+      syncThemeToggleLabel();
 
       function getOptionLabel(category, id) {
         const list = catalogData?.options?.[category] || [];
@@ -327,13 +1291,8 @@
         const packBtn = document.getElementById("mode-pack-btn");
         customBtn.setAttribute("aria-selected", String(!isPack));
         packBtn.setAttribute("aria-selected", String(isPack));
-
-        customBtn.className =
-          "mode-switch-btn py-1.5 px-3 rounded-md text-xs transition-colors " +
-          (!isPack ? "font-semibold bg-sky-500 text-slate-950" : "font-medium text-slate-400 hover:text-slate-200");
-        packBtn.className =
-          "mode-switch-btn py-1.5 px-3 rounded-md text-xs transition-colors " +
-          (isPack ? "font-semibold bg-sky-500 text-slate-950" : "font-medium text-slate-400 hover:text-slate-200");
+        customBtn.classList.toggle("is-active", !isPack);
+        packBtn.classList.toggle("is-active", isPack);
       }
 
       function getEffectiveStack() {
@@ -382,19 +1341,19 @@
       function setStatus(msg, isError = false) {
         const el = document.getElementById("status-msg");
         el.textContent = msg;
-        el.className = "text-xs min-h-[1rem] " + (isError ? "text-rose-400" : "text-emerald-400");
+        el.classList.toggle("is-error", Boolean(isError));
       }
 
       function createSpinnerElement() {
         const svgNS = "http://www.w3.org/2000/svg";
         const svg = document.createElementNS(svgNS, "svg");
-        svg.setAttribute("class", "h-3.5 w-3.5 animate-spin shrink-0");
+        svg.setAttribute("class", "spinner-icon");
         svg.setAttribute("viewBox", "0 0 24 24");
         svg.setAttribute("fill", "none");
         svg.setAttribute("aria-hidden", "true");
 
         const circle = document.createElementNS(svgNS, "circle");
-        circle.setAttribute("class", "opacity-25");
+        circle.setAttribute("opacity", "0.25");
         circle.setAttribute("cx", "12");
         circle.setAttribute("cy", "12");
         circle.setAttribute("r", "10");
@@ -402,7 +1361,7 @@
         circle.setAttribute("stroke-width", "4");
 
         const path = document.createElementNS(svgNS, "path");
-        path.setAttribute("class", "opacity-75");
+        path.setAttribute("opacity", "0.75");
         path.setAttribute("fill", "currentColor");
         path.setAttribute("d", "M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z");
 
@@ -461,9 +1420,7 @@
         const buttons = document.querySelectorAll("#file-list button[data-file]");
         buttons.forEach((btn) => {
           const isActive = btn.dataset.file === activeFile;
-          btn.classList.toggle("bg-slate-800", isActive);
-          btn.classList.toggle("text-sky-300", isActive);
-          btn.classList.toggle("text-slate-300", !isActive);
+          btn.classList.toggle("is-active", isActive);
           if (isActive) {
             btn.setAttribute("aria-current", "true");
           } else {
@@ -494,7 +1451,7 @@
         for (const filePath of items) {
           const li = document.createElement("li");
           li.textContent = filePath;
-          li.className = "rounded bg-amber-900/70 border border-amber-500/30 px-2 py-0.5";
+          li.className = "conflict-chip";
           list.appendChild(li);
         }
 
@@ -514,7 +1471,7 @@
           btn.dataset.file = name;
           btn.title = name;
           btn.textContent = name;
-          btn.className = "file-item-btn block w-full text-left px-2 py-1.5 rounded font-mono truncate overflow-hidden hover:bg-slate-800 text-slate-300 transition-colors";
+          btn.className = "file-item-btn truncate overflow-hidden";
           btn.onclick = () => showFile(name, { scrollOnMobile: true });
           li.appendChild(btn);
           list.appendChild(li);
@@ -608,8 +1565,9 @@
             document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
           });
           document.querySelectorAll(".tab-btn").forEach((b) => {
-            b.className = "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
-              (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
+            const isSelected = b.dataset.tab === tab;
+            b.classList.toggle("is-active", isSelected);
+            b.setAttribute("aria-selected", String(isSelected));
           });
         });
       });
@@ -640,34 +1598,32 @@
       function renderPreflight(report) {
         const summaryEl = document.getElementById("preflight-summary");
         summaryEl.textContent = report.summary || "";
-        summaryEl.className = "text-[11px] " + (report.ok ? "text-emerald-400" : "text-amber-300");
+        summaryEl.className = "preflight-summary " + (report.ok ? "is-ok" : "is-warn");
 
         const checksEl = document.getElementById("preflight-checks");
         checksEl.replaceChildren();
         for (const check of report.checks || []) {
           const row = document.createElement("div");
-          row.className = "rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 space-y-1";
+          row.className = "preflight-row";
 
           const top = document.createElement("div");
-          top.className = "flex items-center justify-between gap-2";
+          top.className = "preflight-row-top";
           const nameEl = document.createElement("span");
-          nameEl.className = "font-medium text-slate-200";
+          nameEl.className = "preflight-name";
           nameEl.textContent = check.name;
           const badge = document.createElement("span");
-          badge.className =
-            "rounded px-1.5 py-0.5 text-[10px] font-semibold " +
-            (check.ok ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300");
+          badge.className = "gh-pill " + (check.ok ? "gh-pill-green" : "gh-pill-err");
           badge.textContent = check.ok ? "PASS" : "FAIL";
           top.append(nameEl, badge);
 
           const detailEl = document.createElement("p");
-          detailEl.className = "text-[11px] text-slate-400";
+          detailEl.className = "preflight-detail";
           detailEl.textContent = check.detail || "";
           row.append(top, detailEl);
 
           if (!check.ok && check.remediation) {
             const fixEl = document.createElement("p");
-            fixEl.className = "text-[11px] text-amber-300";
+            fixEl.className = "preflight-fix";
             fixEl.textContent = "Fix: " + check.remediation;
             row.appendChild(fixEl);
           }
@@ -678,11 +1634,7 @@
         portsEl.replaceChildren();
         for (const p of report.ports || []) {
           const pill = document.createElement("span");
-          pill.className =
-            "rounded-md border px-2 py-1 font-mono " +
-            (p.available
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-              : "border-rose-500/40 bg-rose-500/15 text-rose-300");
+          pill.className = "gh-pill " + (p.available ? "gh-pill-green" : "gh-pill-err");
           pill.title = p.remediation || p.detail || "";
           pill.textContent = `${p.label}:${p.port} ${p.available ? "free" : "in use"}`;
           portsEl.appendChild(pill);
@@ -692,7 +1644,7 @@
       async function runPreflight() {
         const summaryEl = document.getElementById("preflight-summary");
         summaryEl.textContent = "Checking Docker, Compose, and host ports...";
-        summaryEl.className = "text-[11px] text-slate-400";
+        summaryEl.className = "preflight-summary";
         try {
           const effectiveStack = getEffectiveStack();
           const report = await postJson("/api/preflight", {
@@ -705,7 +1657,7 @@
           renderPreflight(report);
         } catch (err) {
           summaryEl.textContent = "Preflight error: " + err.message;
-          summaryEl.className = "text-[11px] text-rose-400";
+          summaryEl.className = "preflight-summary is-err";
         }
       }
 
@@ -934,9 +1886,9 @@
             clearPackState("scan", res.detected.projectName);
             renderFiles(res.generatedFiles);
             document.getElementById("scan-results").innerHTML = `
-              <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
-              <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
-              <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
+              <p class="scan-signals">Signals: ${res.signals.join(", ") || "Generic project"}</p>
+              <p class="scan-heading">Possibility Engine Suggestions:</p>
+              <ul class="rationale-list">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
             `;
             setStatus("Repository scanned & container bundle generated");
             await runPreflight();
