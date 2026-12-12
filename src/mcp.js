@@ -9,13 +9,25 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
-import { STACK_OPTIONS } from "./catalog.js";
+import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
-import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles, getBusinessPacksMetadata } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
+import { runPreflightChecks } from "./preflight.js";
 import { scanRepository } from "./scanner.js";
 
 const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+
+const PORTS_OBJECT_SCHEMA = {
+  type: "object",
+  properties: {
+    frontend: { type: "integer", minimum: 1, maximum: 65535 },
+    backend: { type: "integer", minimum: 1, maximum: 65535 },
+    database: { type: "integer", minimum: 1, maximum: 65535 },
+    ai: { type: "integer", minimum: 1, maximum: 65535 },
+  },
+  additionalProperties: false,
+};
 
 export const DEVSTACK_MCP_TOOLS = [
   {
@@ -46,13 +58,21 @@ export const DEVSTACK_MCP_TOOLS = [
     },
   },
   {
-    name: "devstack_generate_stack",
+    name: "devstack_doctor",
     description:
-      "Generate Dockerfile, docker-compose.yml, .devcontainer/devcontainer.json, and starter code for a custom stack.",
+      "Run Docker daemon, Docker Compose CLI, Compose config, and host TCP port preflight checks without mutating host state.",
     inputSchema: {
       type: "object",
       properties: {
-        projectName: { type: "string" },
+        projectDir: {
+          type: "string",
+          description: "Optional project directory containing docker-compose.yml to validate.",
+        },
+        preset: {
+          type: "string",
+          enum: Object.keys(PRESETS),
+          description: `Optional curated preset (${Object.keys(PRESETS).join(", ")}) to check host ports for.`,
+        },
         frontend: {
           type: "string",
           enum: STACK_OPTIONS.frontend.map((o) => o.id),
@@ -70,17 +90,60 @@ export const DEVSTACK_MCP_TOOLS = [
           enum: STACK_OPTIONS.ai.map((o) => o.id),
         },
         ports: {
-          type: "object",
-          properties: {
-            frontend: { type: "integer", minimum: 1, maximum: 65535 },
-            backend: { type: "integer", minimum: 1, maximum: 65535 },
-            database: { type: "integer", minimum: 1, maximum: 65535 },
-            ai: { type: "integer", minimum: 1, maximum: 65535 },
-          },
-          additionalProperties: false,
+          oneOf: [
+            PORTS_OBJECT_SCHEMA,
+            {
+              type: "array",
+              items: { type: "integer", minimum: 1, maximum: 65535 },
+            },
+          ],
         },
       },
-      required: ["projectName"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "devstack_list_catalog",
+    description:
+      "List all available curated presets, Business-in-a-Box packs, and modular stack options (frontend, backend, database, ai).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "devstack_generate_stack",
+    description:
+      "Generate Dockerfile, docker-compose.yml, .devcontainer/devcontainer.json, and starter code for a curated preset or custom stack.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectName: { type: "string" },
+        preset: {
+          type: "string",
+          enum: Object.keys(PRESETS),
+          description: `Optional curated preset (${Object.keys(PRESETS).join(", ")}) resolved before applying explicit overrides.`,
+        },
+        frontend: {
+          type: "string",
+          enum: STACK_OPTIONS.frontend.map((o) => o.id),
+        },
+        backend: {
+          type: "string",
+          enum: STACK_OPTIONS.backend.map((o) => o.id),
+        },
+        database: {
+          type: "string",
+          enum: STACK_OPTIONS.database.map((o) => o.id),
+        },
+        ai: {
+          type: "string",
+          enum: STACK_OPTIONS.ai.map((o) => o.id),
+        },
+        ports: PORTS_OBJECT_SCHEMA,
+      },
+      anyOf: [{ required: ["projectName"] }, { required: ["preset"] }],
       additionalProperties: false,
     },
   },
@@ -99,16 +162,7 @@ export const DEVSTACK_MCP_TOOLS = [
         projectName: { type: "string" },
         brandName: { type: "string" },
         contact: { type: "string" },
-        ports: {
-          type: "object",
-          properties: {
-            frontend: { type: "integer", minimum: 1, maximum: 65535 },
-            backend: { type: "integer", minimum: 1, maximum: 65535 },
-            database: { type: "integer", minimum: 1, maximum: 65535 },
-            ai: { type: "integer", minimum: 1, maximum: 65535 },
-          },
-          additionalProperties: false,
-        },
+        ports: PORTS_OBJECT_SCHEMA,
       },
       required: ["packId"],
       additionalProperties: false,
@@ -170,7 +224,9 @@ function normalizeFrame(raw) {
   return { kind: "request", id: raw.id, message: normalized };
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, options = {}) {
+  const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
@@ -185,8 +241,64 @@ async function executeMcpTool(name, args) {
         generatedFiles: scan.generatedFiles,
       };
     }
+    case "devstack_doctor": {
+      const portsArray = Array.isArray(args.ports) ? args.ports : null;
+      const portsObject =
+        args.ports && typeof args.ports === "object" && !Array.isArray(args.ports)
+          ? args.ports
+          : undefined;
+
+      let selection = null;
+      if (args.preset) {
+        const preset = PRESETS[args.preset];
+        selection = {
+          frontend: args.frontend ?? preset.frontend,
+          backend: args.backend ?? preset.backend,
+          database: args.database ?? preset.database,
+          ai: args.ai ?? preset.ai,
+          ports: portsObject,
+        };
+      } else if (args.frontend || args.backend || args.database || args.ai) {
+        selection = {
+          frontend: args.frontend || "none",
+          backend: args.backend || "none",
+          database: args.database || "none",
+          ai: args.ai || "none",
+          ports: portsObject,
+        };
+      }
+
+      const explicitPorts =
+        portsArray ??
+        (!selection && portsObject
+          ? Object.entries(portsObject).map(([label, port]) => ({ port, label }))
+          : null);
+
+      return preflightFn({
+        projectDir: args.projectDir || null,
+        ports: explicitPorts,
+        selection,
+      });
+    }
+    case "devstack_list_catalog":
+      return {
+        presets: PRESETS,
+        packs: getBusinessPacksMetadata(),
+        options: STACK_OPTIONS,
+      };
     case "devstack_generate_stack": {
-      const files = generateStackFiles(args);
+      const preset = args.preset ? PRESETS[args.preset] : null;
+      const stackInput = preset
+        ? {
+            projectName: args.projectName || args.preset,
+            frontend: args.frontend ?? preset.frontend,
+            backend: args.backend ?? preset.backend,
+            database: args.database ?? preset.database,
+            ai: args.ai ?? preset.ai,
+            ports: args.ports,
+          }
+        : args;
+      const files = generateStackFiles(stackInput);
       return { files: Object.keys(files), generatedFiles: files };
     }
     case "devstack_generate_pack": {
@@ -198,7 +310,7 @@ async function executeMcpTool(name, args) {
   }
 }
 
-export function createMcpServer() {
+export function createMcpServer(options = {}) {
   const server = new Server(
     { name: "devstack-box", version: "1.0.0" },
     { capabilities: { tools: {} } }
@@ -235,7 +347,7 @@ export function createMcpServer() {
     }
 
     try {
-      const result = await executeMcpTool(toolName, toolArgs);
+      const result = await executeMcpTool(toolName, toolArgs, options);
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         isError: false,
@@ -257,13 +369,13 @@ export function createMcpServer() {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box backed by @modelcontextprotocol/sdk.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   const frame = normalizeFrame(raw);
   if (frame.kind === "error") {
     return frame.response;
   }
 
-  const server = createMcpServer();
+  const server = createMcpServer(options);
   let resolveResponse;
   const responsePromise = new Promise((resolve) => {
     resolveResponse = resolve;

@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
-import { PRESETS } from "../src/catalog.js";
+import { PRESETS, STACK_OPTIONS } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
 import { parseArgs } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
@@ -21,7 +21,7 @@ import {
 } from "../src/preflight.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
-import { generateBusinessPackFiles } from "../src/packs.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles } from "../src/packs.js";
 import { handleMcpMessage } from "../src/mcp.js";
 
 const execFileAsync = promisify(execFile);
@@ -1396,3 +1396,352 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("MCP server exposes 6 tools including devstack_doctor, devstack_list_catalog, and preset-enabled devstack_generate_stack", async () => {
+  // 1. tools/list returns all 6 tools with strict additionalProperties: false
+  const listRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const tools = listRes.result.tools;
+  assert.equal(tools.length, 6);
+  const toolNames = tools.map((t) => t.name);
+  assert.ok(toolNames.includes("devstack_doctor"));
+  assert.ok(toolNames.includes("devstack_list_catalog"));
+  assert.ok(toolNames.includes("devstack_generate_stack"));
+  for (const tool of tools) {
+    assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
+  }
+
+  // 2. devstack_list_catalog returns all PRESETS, BUSINESS_PACKS, and STACK_OPTIONS
+  const catalogRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "devstack_list_catalog", arguments: {} },
+  });
+  assert.equal(catalogRes.result.isError, false);
+  const catalog = JSON.parse(catalogRes.result.content[0].text);
+  assert.deepEqual(Object.keys(catalog.presets), Object.keys(PRESETS));
+  assert.deepEqual(Object.keys(catalog.packs), Object.keys(BUSINESS_PACKS));
+  assert.deepEqual(Object.keys(catalog.options), Object.keys(STACK_OPTIONS));
+
+  const badCatalogRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "devstack_list_catalog", arguments: { extra: true } },
+  });
+  assert.equal(badCatalogRes.error.code, -32602);
+
+  // 3. devstack_doctor returns structured report with isError: false even when report.ok is false
+  let capturedInput = null;
+  const mockFailingPreflight = async (input) => {
+    capturedInput = input;
+    return runPreflightChecks({
+      ...input,
+      execFn: async () => {
+        const err = new Error("Docker daemon unavailable");
+        err.stderr = "Cannot connect to Docker daemon";
+        throw err;
+      },
+      checkPortFn: async (port) => ({
+        available: port !== 8000,
+        code: port === 8000 ? "EADDRINUSE" : null,
+        detail: port === 8000 ? "Port 8000 is already in use." : `Port ${port} is available.`,
+      }),
+    });
+  };
+
+  const failDoctorRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "devstack_doctor",
+        arguments: {
+          preset: "fullstack-modern",
+          ports: { frontend: 3001, backend: 8000, database: 5433 },
+        },
+      },
+    },
+    { preflightFn: mockFailingPreflight }
+  );
+  assert.equal(failDoctorRes.result.isError, false);
+  const failReport = JSON.parse(failDoctorRes.result.content[0].text);
+  assert.equal(failReport.ok, false);
+  assert.equal(failReport.docker.ok, false);
+  assert.equal(failReport.compose.ok, false);
+  assert.equal(failReport.composeConfig, null);
+  assert.ok(Array.isArray(failReport.checks));
+  assert.ok(Array.isArray(failReport.ports));
+  assert.equal(typeof failReport.summary, "string");
+  assert.deepEqual(
+    failReport.ports.map((p) => p.port),
+    [3001, 8000, 5433]
+  );
+  assert.equal(capturedInput.selection.frontend, "nextjs");
+  assert.equal(capturedInput.selection.backend, "fastapi");
+  assert.equal(capturedInput.selection.database, "postgres");
+
+  // 4. devstack_doctor passing case with projectDir and component overrides
+  const passDoctorRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "devstack_doctor",
+        arguments: {
+          frontend: "tailwind",
+          backend: "express",
+          ports: { frontend: 3002, backend: 5002 },
+        },
+      },
+    },
+    {
+      preflightFn: async (input) =>
+        runPreflightChecks({
+          ...input,
+          execFn: async (_cmd, args) => {
+            if (args[0] === "info") return { stdout: "27.4.0\n", stderr: "" };
+            return { stdout: "2.31.0\n", stderr: "" };
+          },
+          checkPortFn: async (port) => ({ available: true, code: null, detail: `Port ${port} is available.` }),
+        }),
+    }
+  );
+  assert.equal(passDoctorRes.result.isError, false);
+  const passReport = JSON.parse(passDoctorRes.result.content[0].text);
+  assert.equal(passReport.ok, true);
+  assert.deepEqual(
+    passReport.ports.map((p) => p.port),
+    [3002, 5002]
+  );
+
+  // 5. devstack_doctor rejects invalid preset and unknown properties
+  const badDoctorPreset = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 6,
+    method: "tools/call",
+    params: { name: "devstack_doctor", arguments: { preset: "nonexistent-preset" } },
+  });
+  assert.equal(badDoctorPreset.error.code, -32602);
+
+  const badDoctorExtra = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: { name: "devstack_doctor", arguments: { unknownFlag: true } },
+  });
+  assert.equal(badDoctorExtra.error.code, -32602);
+
+  // 6. devstack_generate_stack accepts preset with optional overrides and rejects invalid preset / unknown props
+  const presetGenRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 8,
+    method: "tools/call",
+    params: {
+      name: "devstack_generate_stack",
+      arguments: {
+        projectName: "modern-app",
+        preset: "fullstack-modern",
+        database: "redis",
+        ports: { frontend: 3100, backend: 8100, database: 6380 },
+      },
+    },
+  });
+  assert.equal(presetGenRes.result.isError, false);
+  const presetPayload = JSON.parse(presetGenRes.result.content[0].text);
+  assert.ok(presetPayload.generatedFiles["docker-compose.yml"].includes("redis:"));
+  assert.equal(presetPayload.generatedFiles["docker-compose.yml"].includes("postgres:"), false);
+  assert.match(presetPayload.generatedFiles["docker-compose.yml"], /"\$\{FRONTEND_PORT:-3100\}:3000"/);
+  assert.match(presetPayload.generatedFiles["docker-compose.yml"], /"\$\{BACKEND_PORT:-8100\}:8000"/);
+  assert.match(presetPayload.generatedFiles["docker-compose.yml"], /"127\.0\.0\.1:\$\{REDIS_PORT:-6380\}:6379"/);
+
+  const presetOnlyRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 9,
+    method: "tools/call",
+    params: {
+      name: "devstack_generate_stack",
+      arguments: { preset: "api-microservice" },
+    },
+  });
+  assert.equal(presetOnlyRes.result.isError, false);
+  const presetOnlyPayload = JSON.parse(presetOnlyRes.result.content[0].text);
+  assert.ok(presetOnlyPayload.generatedFiles["backend/main.go"]);
+  assert.ok(presetOnlyPayload.generatedFiles["docker-compose.yml"].includes("redis:"));
+
+  const badPresetGen = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 10,
+    method: "tools/call",
+    params: {
+      name: "devstack_generate_stack",
+      arguments: { projectName: "demo", preset: "invalid-preset" },
+    },
+  });
+  assert.equal(badPresetGen.error.code, -32602);
+
+  const badExtraGen = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "tools/call",
+    params: {
+      name: "devstack_generate_stack",
+      arguments: { projectName: "demo", preset: "fullstack-modern", extraProp: 1 },
+    },
+  });
+  assert.equal(badExtraGen.error.code, -32602);
+});
+
+test("CLI --json outputs valid JSON for --list, --doctor, --scan, --pack, --idea, --preset, custom stacks, and structured stderr errors", async () => {
+  assert.equal(parseArgs(["--list", "--json"]).json, true);
+  assert.equal(parseArgs(["--doctor", "--json"]).doctor, true);
+  assert.equal(parseArgs(["--doctor", "--json"]).json, true);
+
+  // 1. --help documents --json
+  const helpRes = await execFileAsync(process.execPath, [CLI_PATH, "--help"]);
+  assert.match(helpRes.stdout, /--json/);
+
+  // 2. --list --json
+  const listRes = await execFileAsync(process.execPath, [CLI_PATH, "--list", "--json"]);
+  const listJson = JSON.parse(listRes.stdout);
+  assert.deepEqual(Object.keys(listJson.presets), Object.keys(PRESETS));
+  assert.deepEqual(Object.keys(listJson.packs), Object.keys(BUSINESS_PACKS));
+  assert.deepEqual(Object.keys(listJson.options), Object.keys(STACK_OPTIONS));
+
+  // 3. --doctor --json (preserves exit code 1 when report.ok is false)
+  let doctorStdout = "";
+  let doctorExitCode = 0;
+  try {
+    const res = await execFileAsync(process.execPath, [CLI_PATH, "--doctor", "--json"]);
+    doctorStdout = res.stdout;
+  } catch (err) {
+    doctorStdout = err.stdout || "";
+    doctorExitCode = err.code;
+  }
+  const doctorJson = JSON.parse(doctorStdout);
+  assert.equal(typeof doctorJson.ok, "boolean");
+  assert.ok(doctorJson.docker && typeof doctorJson.docker.ok === "boolean");
+  assert.ok(doctorJson.compose && typeof doctorJson.compose.ok === "boolean");
+  assert.ok(Array.isArray(doctorJson.checks));
+  assert.ok(Array.isArray(doctorJson.ports));
+  assert.equal(typeof doctorJson.summary, "string");
+  assert.equal(doctorExitCode, doctorJson.ok ? 0 : 1);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-cli-json-"));
+  try {
+    // 4. --scan <dir> --json
+    const repoDir = path.join(tmpDir, "scan-target");
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.writeFile(
+      path.join(repoDir, "package.json"),
+      JSON.stringify({ name: "json-scan-api", dependencies: { express: "^4.21.0" } }),
+      "utf8"
+    );
+    const scanRes = await execFileAsync(process.execPath, [CLI_PATH, "--scan", repoDir, "--json"]);
+    const scanJson = JSON.parse(scanRes.stdout);
+    assert.equal(scanJson.sourceType, "local");
+    assert.equal(scanJson.detected.backend, "express");
+    assert.equal(scanJson.written, false);
+    assert.ok(scanJson.fileCount > 0);
+
+    // 5. --pack <id> --json
+    const packRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--pack",
+      "clinic-box",
+      "--name",
+      "json-clinic",
+      "--out",
+      tmpDir,
+      "--json",
+    ]);
+    const packJson = JSON.parse(packRes.stdout);
+    assert.equal(packJson.packId, "clinic-box");
+    assert.equal(packJson.projectName, "json-clinic");
+    assert.ok(packJson.fileCount > 0);
+    assert.ok(packJson.files.includes("docker-compose.yml"));
+
+    // 6. --idea --json
+    const ideaRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--idea",
+      "Offline Hindi doctor advisor AI",
+      "--name",
+      "json-idea-app",
+      "--out",
+      tmpDir,
+      "--json",
+    ]);
+    const ideaJson = JSON.parse(ideaRes.stdout);
+    assert.equal(ideaJson.projectName, "json-idea-app");
+    assert.equal(ideaJson.stack.ai, "ollama");
+    assert.ok(Array.isArray(ideaJson.rationale));
+    assert.ok(ideaJson.files.includes("docker-compose.yml"));
+
+    // 7. --preset --json
+    const presetRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--preset",
+      "fullstack-modern",
+      "--name",
+      "json-preset-app",
+      "--out",
+      tmpDir,
+      "--json",
+    ]);
+    const presetJson = JSON.parse(presetRes.stdout);
+    assert.equal(presetJson.projectName, "json-preset-app");
+    assert.equal(presetJson.preset, "fullstack-modern");
+    assert.equal(presetJson.stack.frontend, "nextjs");
+    assert.equal(presetJson.stack.backend, "fastapi");
+    assert.equal(presetJson.stack.database, "postgres");
+
+    // 8. Custom stack --json
+    const customRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--frontend",
+      "tailwind",
+      "--backend",
+      "express",
+      "--name",
+      "json-custom-app",
+      "--out",
+      tmpDir,
+      "--json",
+    ]);
+    const customJson = JSON.parse(customRes.stdout);
+    assert.equal(customJson.projectName, "json-custom-app");
+    assert.equal(customJson.preset, null);
+    assert.equal(customJson.stack.frontend, "tailwind");
+    assert.equal(customJson.stack.backend, "express");
+
+    // 9. Interactive wizard + --json fails with structured JSON error on stderr
+    let wizardErr = null;
+    try {
+      await execFileAsync(process.execPath, [CLI_PATH, "--json"]);
+    } catch (err) {
+      wizardErr = err;
+    }
+    assert.ok(wizardErr);
+    assert.equal(wizardErr.code, 1);
+    const wizardErrJson = JSON.parse(wizardErr.stderr);
+    assert.match(wizardErrJson.error, /Interactive wizard mode does not support --json/);
+
+    // 10. Invalid preset + --json emits structured JSON error on stderr
+    let invalidPresetErr = null;
+    try {
+      await execFileAsync(process.execPath, [CLI_PATH, "--preset", "bad-preset", "--json"]);
+    } catch (err) {
+      invalidPresetErr = err;
+    }
+    assert.ok(invalidPresetErr);
+    assert.equal(invalidPresetErr.code, 1);
+    const invalidPresetJson = JSON.parse(invalidPresetErr.stderr);
+    assert.match(invalidPresetJson.error, /Unknown preset "bad-preset"/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

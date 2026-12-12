@@ -450,6 +450,20 @@ async def solve_doubt(body: DoubtRequest):
   },
 };
 
+export function getBusinessPacksMetadata() {
+  return Object.fromEntries(
+    Object.entries(BUSINESS_PACKS).map(([id, pack]) => [
+      id,
+      {
+        label: pack.label,
+        defaultBrand: pack.defaultBrand,
+        defaultContact: pack.defaultContact,
+        stack: pack.stack,
+      },
+    ])
+  );
+}
+
 /**
  * Generate a complete white-labeled Business-in-a-Box container stack.
  */
