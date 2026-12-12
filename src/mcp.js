@@ -1,21 +1,11 @@
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
 
-const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
 export const DEVSTACK_MCP_TOOLS = [
   {
@@ -69,6 +59,16 @@ export const DEVSTACK_MCP_TOOLS = [
           type: "string",
           enum: STACK_OPTIONS.ai.map((o) => o.id),
         },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
       },
       required: ["projectName"],
       additionalProperties: false,
@@ -89,6 +89,16 @@ export const DEVSTACK_MCP_TOOLS = [
         projectName: { type: "string" },
         brandName: { type: "string" },
         contact: { type: "string" },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
       },
       required: ["packId"],
       additionalProperties: false,
@@ -97,57 +107,60 @@ export const DEVSTACK_MCP_TOOLS = [
 ];
 
 const TOOL_MAP = new Map(DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, tool]));
-const schemaValidator = new AjvJsonSchemaValidator();
-const toolValidators = new Map(
-  DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, schemaValidator.getValidator(tool.inputSchema)])
-);
+
+function ok(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
 
 function err(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
 function isValidRequestId(value) {
-  return typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
 }
 
-function normalizeFrame(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { kind: "error", response: err(null, ErrorCode.InvalidRequest, "Invalid Request") };
+function validateToolArguments(tool, args) {
+  const schema = tool.inputSchema;
+  const properties = schema.properties ?? {};
+  const required = schema.required ?? [];
+
+  for (const field of required) {
+    if (!Object.prototype.hasOwnProperty.call(args, field) || args[field] === undefined) {
+      return `Missing required argument "${field}"`;
+    }
   }
 
-  const hasId = Object.prototype.hasOwnProperty.call(raw, "id");
-  if (raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
-    const id = isValidRequestId(raw.id) ? raw.id : null;
-    return { kind: "error", response: err(id, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request") };
+  for (const [key, value] of Object.entries(args)) {
+    const propSchema = properties[key];
+    if (!propSchema) {
+      if (schema.additionalProperties === false) {
+        return `Unexpected argument "${key}"`;
+      }
+      continue;
+    }
+
+    if (value === undefined) continue;
+
+    if (propSchema.type === "string" && typeof value !== "string") {
+      return `Argument "${key}" must be a string`;
+    }
+    if (propSchema.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
+      return `Argument "${key}" must be a number`;
+    }
+    if (propSchema.type === "boolean" && typeof value !== "boolean") {
+      return `Argument "${key}" must be a boolean`;
+    }
+    if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(value)) {
+      return `Argument "${key}" must be one of: ${propSchema.enum.join(", ")}`;
+    }
   }
 
-  if (hasId && !isValidRequestId(raw.id)) {
-    return { kind: "error", response: err(null, ErrorCode.InvalidRequest, "Invalid JSON-RPC 2.0 request id") };
-  }
-
-  const normalized = {
-    jsonrpc: "2.0",
-    method: raw.method,
-  };
-  if (hasId) {
-    normalized.id = raw.id;
-  }
-
-  if (raw.method === "initialize" && (raw.params === undefined || raw.params === null)) {
-    normalized.params = {
-      protocolVersion: DEFAULT_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "mcp-client", version: "0.0.0" },
-    };
-  } else if (raw.params !== undefined) {
-    normalized.params = raw.params;
-  }
-
-  if (!hasId) {
-    return { kind: "notification", message: normalized };
-  }
-
-  return { kind: "request", id: raw.id, message: normalized };
+  return null;
 }
 
 async function executeMcpTool(name, args) {
@@ -174,157 +187,127 @@ async function executeMcpTool(name, args) {
       return { files: Object.keys(files), generatedFiles: files };
     }
     default:
-      throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`);
+      throw new Error(`Unknown tool: ${name}`);
   }
-}
-
-export function createMcpServer() {
-  const server = new Server(
-    { name: "devstack-box", version: "1.0.0" },
-    { capabilities: { tools: {} } }
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: DEVSTACK_MCP_TOOLS,
-  }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const toolName = request.params.name;
-    if (!TOOL_MAP.has(toolName)) {
-      throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${String(toolName)}`);
-    }
-
-    const rawArgs = request.params.arguments;
-    if (
-      rawArgs !== undefined &&
-      (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
-    ) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${toolName}: expected an object`);
-    }
-
-    const toolArgs = rawArgs ?? {};
-    const validator = toolValidators.get(toolName);
-    if (validator) {
-      const validation = validator(toolArgs);
-      if (!validation.valid) {
-        throw new McpError(
-          ErrorCode.InvalidParams,
-          `Invalid arguments for ${toolName}: ${validation.errorMessage ?? "schema validation failed"}`
-        );
-      }
-    }
-
-    try {
-      const result = await executeMcpTool(toolName, toolArgs);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        isError: false,
-      };
-    } catch (e) {
-      if (e instanceof McpError) {
-        throw e;
-      }
-      return {
-        content: [{ type: "text", text: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) }],
-        isError: true,
-      };
-    }
-  });
-
-  return server;
 }
 
 /**
- * Pure JSON-RPC 2.0 MCP message handler for devstack-box backed by @modelcontextprotocol/sdk.
+ * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
 export async function handleMcpMessage(raw) {
-  const frame = normalizeFrame(raw);
-  if (frame.kind === "error") {
-    return frame.response;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return err(null, -32600, "Invalid Request");
   }
 
-  const server = createMcpServer();
-  let resolveResponse;
-  const responsePromise = new Promise((resolve) => {
-    resolveResponse = resolve;
-  });
+  const hasId = Object.prototype.hasOwnProperty.call(raw, "id");
+  if (raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
+    const id = hasId && isValidRequestId(raw.id) ? raw.id : null;
+    return err(id, -32600, "Invalid JSON-RPC 2.0 request");
+  }
 
-  const transport = {
-    async start() {},
-    async send(message) {
-      resolveResponse(message);
-    },
-    async close() {},
-  };
+  if (hasId && !isValidRequestId(raw.id)) {
+    return err(null, -32600, "Invalid JSON-RPC 2.0 request id");
+  }
 
-  await server.connect(transport);
-  try {
-    transport.onmessage?.(frame.message);
-    if (frame.kind === "notification") {
-      await Promise.resolve();
-      return null;
+  // Notifications carry no id and expect no reply.
+  if (!hasId) {
+    return null;
+  }
+
+  const id = raw.id;
+  const params =
+    typeof raw.params === "object" && raw.params !== null && !Array.isArray(raw.params)
+      ? raw.params
+      : {};
+
+  switch (raw.method) {
+    case "initialize":
+      return ok(id, {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: "devstack-box", version: "1.0.0" },
+      });
+
+    case "ping":
+      return ok(id, {});
+
+    case "tools/list":
+      return ok(id, { tools: DEVSTACK_MCP_TOOLS });
+
+    case "tools/call": {
+      const toolName = params.name;
+      const tool = typeof toolName === "string" ? TOOL_MAP.get(toolName) : undefined;
+      if (!tool) {
+        return err(id, -32602, `Unknown tool: ${String(toolName)}`);
+      }
+
+      const rawArgs = params.arguments;
+      if (
+        rawArgs !== undefined &&
+        (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+      ) {
+        return err(id, -32602, `Invalid arguments for ${toolName}: expected an object`);
+      }
+
+      const toolArgs = rawArgs ?? {};
+      const validationError = validateToolArguments(tool, toolArgs);
+      if (validationError) {
+        return err(id, -32602, `Invalid arguments for ${toolName}: ${validationError}`);
+      }
+
+      try {
+        const result = await executeMcpTool(toolName, toolArgs);
+        return ok(id, {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          isError: false,
+        });
+      } catch (e) {
+        return ok(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }),
+            },
+          ],
+          isError: true,
+        });
+      }
     }
-    return await responsePromise;
-  } finally {
-    await server.close();
+
+    default:
+      return err(id, -32601, `Method not found: ${raw.method}`);
   }
 }
 
+/**
+ * Starts the newline-delimited JSON-RPC 2.0 MCP stdio server.
+ * Diagnostics must go to stderr so stdout carries strictly JSON-RPC frames.
+ */
 export async function startMcpStdioServer() {
-  const server = createMcpServer();
-  const sdkInput = new PassThrough();
-  const transport = new StdioServerTransport(sdkInput, process.stdout);
-
-  const pendingResponses = new Map();
-  const rawSend = transport.send.bind(transport);
-  transport.send = async (message) => {
-    await rawSend(message);
-    if (message && typeof message === "object" && "id" in message && isValidRequestId(message.id)) {
-      const done = pendingResponses.get(message.id);
-      if (done) {
-        pendingResponses.delete(message.id);
-        done();
-      }
-    }
-  };
-
-  await server.connect(transport);
-
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
-  try {
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
 
-      let parsed;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        await rawSend(err(null, ErrorCode.ParseError, "Parse error"));
-        continue;
-      }
-
-      const frame = normalizeFrame(parsed);
-      if (frame.kind === "error") {
-        await rawSend(frame.response);
-        continue;
-      }
-
-      if (frame.kind === "notification") {
-        sdkInput.write(`${JSON.stringify(frame.message)}\n`);
-        await Promise.resolve();
-        continue;
-      }
-
-      const donePromise = new Promise((resolveDone) => {
-        pendingResponses.set(frame.id, resolveDone);
-      });
-      sdkInput.write(`${JSON.stringify(frame.message)}\n`);
-      await donePromise;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(`${JSON.stringify(err(null, -32700, "Parse error"))}\n`);
+      continue;
     }
-  } finally {
-    sdkInput.end();
-    await server.close();
+
+    let reply;
+    try {
+      reply = await handleMcpMessage(parsed);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      reply = err(null, -32603, message);
+    }
+
+    if (reply !== null) {
+      process.stdout.write(`${JSON.stringify(reply)}\n`);
+    }
   }
 }

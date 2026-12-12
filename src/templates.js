@@ -42,10 +42,12 @@ EXPOSE 80
 
   tailwind: (projectName, options = {}) => {
     const isAiWired = options.ai === "ollama" && options.backend === "fastapi";
+    const backendPort = options.ports?.backend ?? 8000;
+    const aiPort = options.ports?.ai ?? 11434;
     const bodyHtml = isAiWired
       ? `    <div class="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
       <h1 class="text-2xl font-bold text-sky-400">${projectName} — Universal Local AI</h1>
-      <p class="mt-1 text-sm text-slate-400">Connected to FastAPI (:8000) + Ollama (:11434)</p>
+      <p class="mt-1 text-sm text-slate-400">Connected to FastAPI (:${backendPort}) + Ollama (:${aiPort})</p>
       <div id="messages" class="mt-4 h-64 overflow-y-auto space-y-2 rounded-lg bg-slate-950 p-4 text-sm"></div>
       <form id="chat-form" class="mt-4 flex gap-2">
         <input id="prompt" type="text" placeholder="Ask anything (offline local LLM)..." class="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500" required />
@@ -79,7 +81,7 @@ EXPOSE 80
         appendMessage("You:", "text-sky-400 font-semibold", prompt);
         input.value = "";
         try {
-          const res = await fetch("http://localhost:8000/api/chat", {
+          const res = await fetch("http://localhost:${backendPort}/api/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ prompt }),
@@ -306,9 +308,9 @@ WORKDIR /app
 COPY go.mod ./
 RUN go mod download || true
 COPY . .
-RUN go build -o server .
+RUN go build -o /usr/local/bin/server .
 EXPOSE 8080
-CMD ["./server"]
+CMD ["/usr/local/bin/server"]
 `,
     "backend/go.mod": `module ${projectName.replace(/[^a-zA-Z0-9_-]/g, "")}-backend
 
