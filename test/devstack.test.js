@@ -19,7 +19,7 @@ import {
   formatPreflightReport,
   runPreflightChecks,
 } from "../src/preflight.js";
-import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
+import { resolveGitCloneUrl, resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
 import { handleMcpMessage } from "../src/mcp.js";
@@ -38,7 +38,8 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
 
   assert.ok(files["docker-compose.yml"]);
   assert.ok(files["frontend/Dockerfile"]);
-  assert.ok(files["frontend/index.html"].includes("bootstrap@5.3.3"));
+  assert.ok(files["frontend/index.html"].includes("./styles.css"));
+  assert.ok(files["frontend/styles.css"].includes("Bootstrap-Compatible"));
   assert.ok(files["backend/Dockerfile"]);
   assert.ok(files["backend/server.js"].includes("/health"));
   assert.ok(files[".env.example"].includes("DATABASE_URL="));
@@ -1395,4 +1396,96 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
+});
+
+test("Studio UI, business packs, and frontend templates ship local CSS with zero external CDN links", async () => {
+  const forbiddenCdnRe = /(cdn\.tailwindcss\.com|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)/i;
+
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-offline-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.doesNotMatch(html, forbiddenCdnRe);
+    assert.match(html, /href="\/studio-ui\.css"/);
+
+    const cssRes = await fetch(`${baseUrl}/studio-ui.css`);
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers.get("content-type") || "", /text\/css/);
+    const css = await cssRes.text();
+    assert.match(css, /\.bg-slate-950/);
+    assert.doesNotMatch(css, forbiddenCdnRe);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+
+  for (const packId of ["clinic-box", "dukaan-box", "coaching-box"]) {
+    const files = generateBusinessPackFiles({ packId, projectName: `${packId}-offline` });
+    assert.ok(files["frontend/styles.css"], `${packId} should emit local frontend/styles.css`);
+    assert.match(files["frontend/index.html"], /href="\.\/styles\.css"/);
+    assert.doesNotMatch(files["frontend/index.html"], forbiddenCdnRe);
+  }
+
+  for (const frontend of ["bootstrap", "tailwind"]) {
+    const files = generateStackFiles({
+      projectName: `offline-${frontend}`,
+      frontend,
+      backend: "none",
+      database: "none",
+      ai: "none",
+    });
+    assert.ok(files["frontend/styles.css"], `${frontend} template should emit local frontend/styles.css`);
+    assert.match(files["frontend/index.html"], /href="\.\/styles\.css"/);
+    assert.doesNotMatch(files["frontend/index.html"], forbiddenCdnRe);
+  }
+});
+
+test("resolveGitCloneUrl and scanRepository support GitLab, Forgejo, Gitea, SSH, and custom defaultHost", async () => {
+  assert.equal(
+    resolveGitCloneUrl("https://gitlab.com/team/sub-group/platform.git"),
+    "https://gitlab.com/team/sub-group/platform.git"
+  );
+  assert.equal(
+    resolveGitCloneUrl("https://codeberg.org/forgejo/forgejo"),
+    "https://codeberg.org/forgejo/forgejo"
+  );
+  assert.equal(
+    resolveGitCloneUrl("git@gitea.internal.local:infra/billing-api.git"),
+    "git@gitea.internal.local:infra/billing-api.git"
+  );
+  assert.equal(
+    resolveGitCloneUrl("ssh://git@gitlab.example.com:2222/team/service.git"),
+    "ssh://git@gitlab.example.com:2222/team/service.git"
+  );
+  assert.equal(
+    resolveGitCloneUrl("team/service", { defaultHost: "codeberg.org" }),
+    "https://codeberg.org/team/service.git"
+  );
+  assert.equal(resolveGitCloneUrl("./local/path"), null);
+  assert.equal(resolveGitCloneUrl("/abs/local/path"), null);
+
+  let clonedUrl = null;
+  const scanned = await scanRepository("git@codeberg.org:acme/invoice-service.git", {
+    cloneFn: async (url, destDir) => {
+      clonedUrl = url;
+      await fs.writeFile(
+        path.join(destDir, "package.json"),
+        JSON.stringify({ dependencies: { express: "^4.19.0", pg: "^8.11.0" } }),
+        "utf8"
+      );
+    },
+  });
+
+  assert.equal(clonedUrl, "git@codeberg.org:acme/invoice-service.git");
+  assert.equal(scanned.sourceType, "git");
+  assert.equal(scanned.gitHost, "codeberg.org");
+  assert.equal(scanned.detected.projectName, "invoice-service");
+  assert.equal(scanned.detected.backend, "express");
+  assert.equal(scanned.detected.database, "postgres");
+  assert.ok(scanned.generatedFiles["docker-compose.yml"]);
 });

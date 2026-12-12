@@ -12,6 +12,7 @@ import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const UI_CSS_PATH = path.join(__dirname, "studio-ui.css");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
@@ -325,6 +326,17 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           "X-Content-Type-Options": "nosniff",
         });
         res.end(html);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/studio-ui.css") {
+        const css = await fs.readFile(UI_CSS_PATH, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(css);
         return;
       }
 

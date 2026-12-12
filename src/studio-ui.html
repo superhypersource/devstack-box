@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
     <title>DevStack Studio — Container & AI Stack Builder</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/studio-ui.css" />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100">
     <header class="border-b border-slate-800 bg-slate-900/80 px-6 py-4 flex items-center justify-between">
@@ -112,8 +112,8 @@
 
         <!-- Repo Scanner Panel -->
         <div id="panel-scan" class="hidden space-y-3">
-          <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
-          <input id="scan-path" type="text" placeholder="e.g. ./my-project or superhypersource/repostitch"
+          <label class="block text-xs font-medium text-slate-300">Local Path or Git URL (GitHub, GitLab, Forgejo, Gitea, SSH) / owner/repo</label>
+          <input id="scan-path" type="text" placeholder="e.g. ./my-project, https://gitlab.com/org/app, git@codeberg.org:org/app.git, or owner/repo"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
           <button id="scan-btn" class="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
             Scan Repo &amp; Build Bundle

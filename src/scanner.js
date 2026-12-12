@@ -7,15 +7,103 @@ import { generateStackFiles } from "./generators.js";
 
 const execFileAsync = promisify(execFile);
 
-export function resolveGitHubCloneUrl(target) {
+const DEFAULT_GIT_HOST = "github.com";
+
+const SAFE_HOST_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::\d{1,5})?$/;
+const SAFE_REPO_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const SCP_SSH_RE = /^([a-zA-Z0-9._-]+)@([a-zA-Z0-9.-]+):\/?([a-zA-Z0-9_./-]+)$/;
+
+function isValidRepoPath(rawPath) {
+  const cleaned = rawPath.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  const segments = cleaned.split("/").filter(Boolean);
+  if (segments.length < 2) return false;
+  return segments.every(
+    (seg) => seg !== "." && seg !== ".." && SAFE_REPO_SEGMENT_RE.test(seg)
+  );
+}
+
+function normalizeDefaultHost(defaultHost) {
+  const candidate = (defaultHost || process.env.DEVSTACK_DEFAULT_GIT_HOST || DEFAULT_GIT_HOST)
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  return SAFE_HOST_RE.test(candidate) ? candidate : DEFAULT_GIT_HOST;
+}
+
+/**
+ * Resolve any supported Git remote URL (HTTPS, HTTP, ssh://, git@host:path, or owner/repo shorthand)
+ * into a cloneable URL. Returns null for local filesystem paths or invalid inputs.
+ */
+export function resolveGitCloneUrl(target, options = {}) {
   const trimmed = (target || "").trim();
-  if (/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(trimmed)) {
-    return trimmed.replace(/\/$/, "");
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  // Reject obvious local filesystem paths
+  if (
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("~") ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed)
+  ) {
+    return null;
   }
-  if (/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(trimmed)) {
-    return `https://github.com/${trimmed}.git`;
+
+  // SCP-style SSH URL: git@host:owner/repo(.git) or git@gitlab.example.com:group/sub/repo.git
+  const scpMatch = SCP_SSH_RE.exec(trimmed);
+  if (scpMatch) {
+    const [, user, host, repoPath] = scpMatch;
+    if (SAFE_HOST_RE.test(host) && isValidRepoPath(repoPath)) {
+      return `${user}@${host}:${repoPath.replace(/\/+$/, "")}`;
+    }
+    return null;
   }
+
+  // Explicit URL schemes: https://, http://, ssh://
+  if (/^(https?|ssh):\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!["https:", "http:", "ssh:"].includes(parsed.protocol)) {
+        return null;
+      }
+      if (!parsed.hostname || !SAFE_HOST_RE.test(parsed.host)) {
+        return null;
+      }
+      if (!isValidRepoPath(parsed.pathname)) {
+        return null;
+      }
+      return trimmed.replace(/\/+$/, "");
+    } catch {
+      return null;
+    }
+  }
+
+  // Shorthand owner/repo (expands using configurable defaultHost, defaulting to github.com)
+  if (/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(trimmed)) {
+    const host = normalizeDefaultHost(options.defaultHost);
+    const cleaned = trimmed.replace(/\.git$/i, "");
+    return `https://${host}/${cleaned}.git`;
+  }
+
   return null;
+}
+
+export function extractGitHost(cloneUrl) {
+  if (!cloneUrl) return null;
+  const scpMatch = SCP_SSH_RE.exec(cloneUrl.trim());
+  if (scpMatch) return scpMatch[2].toLowerCase();
+  try {
+    return new URL(cloneUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Backwards-compatible alias for resolveGitCloneUrl.
+ */
+export function resolveGitHubCloneUrl(target, options = {}) {
+  return resolveGitCloneUrl(target, options);
 }
 
 async function defaultCloneRepo(cloneUrl, destDir) {
@@ -145,22 +233,25 @@ function buildPossibilities({ frontend, backend, database, ai, hasDockerCompose,
 }
 
 /**
- * Scan a local folder or public GitHub repository (URL or owner/repo),
+ * Scan a local folder or remote Git repository (HTTPS, SSH, git@, or owner/repo),
  * detect its stack, suggest missing capabilities, and generate container files.
  */
 export async function scanRepository(targetPath, options = {}) {
-  const cloneUrl = resolveGitHubCloneUrl(targetPath);
+  const cloneUrl = resolveGitCloneUrl(targetPath, { defaultHost: options.defaultHost });
   if (cloneUrl) {
-    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
+    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-git-"));
     const cloneFn = options.cloneFn || defaultCloneRepo;
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
       const localResult = await scanLocalDirectory(tmpCloneDir);
-      const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
+      const cleanTail = cloneUrl.split(/[/:]/).filter(Boolean).pop() || "git-app";
+      const repoBaseName = cleanTail.replace(/\.git$/i, "").replace(/[^a-zA-Z0-9_-]/g, "-") || "git-app";
+      const gitHost = extractGitHost(cloneUrl);
       const detected = { ...localResult.detected, projectName: repoBaseName };
       return {
         ...localResult,
-        sourceType: "github",
+        sourceType: gitHost === "github.com" ? "github" : "git",
+        gitHost,
         repoUrl: cloneUrl,
         path: cloneUrl,
         detected,

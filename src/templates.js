@@ -1,3 +1,5 @@
+import { BOOTSTRAP_PACK_CSS, TAILWIND_PACK_CSS } from "./pack-styles.js";
+
 /**
  * Starter code and Dockerfile templates for selectable stack components.
  * Each template returns a map of { relativePath: content }.
@@ -9,16 +11,14 @@ export const FRONTEND_TEMPLATES = {
 COPY . /usr/share/nginx/html
 EXPOSE 80
 `,
+    "frontend/styles.css": BOOTSTRAP_PACK_CSS,
     "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${projectName} — Bootstrap Stack</title>
-    <link
-      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
-      rel="stylesheet"
-    />
+    <link href="./styles.css" rel="stylesheet" />
   </head>
   <body class="bg-light">
     <nav class="navbar navbar-dark bg-dark mb-4">
@@ -34,7 +34,6 @@ EXPOSE 80
         </p>
       </div>
     </main>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   </body>
 </html>
 `,
@@ -123,13 +122,14 @@ CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
         null,
         2
       ) + "\n",
+      "frontend/styles.css": TAILWIND_PACK_CSS,
       "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${projectName} — Tailwind Stack</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="./styles.css" rel="stylesheet" />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
 ${bodyHtml}

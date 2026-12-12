@@ -1,5 +1,6 @@
 import { findOption } from "./catalog.js";
 import { generateStackFiles, resolveStackPorts } from "./generators.js";
+import { BOOTSTRAP_PACK_CSS, TAILWIND_PACK_CSS } from "./pack-styles.js";
 
 function escapeHtml(value) {
   return String(value)
@@ -102,13 +103,14 @@ async def ai_receptionist(body: QuestionIn):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,
+        "frontend/styles.css": BOOTSTRAP_PACK_CSS,
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${safeBrand} — Patient Portal</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="./styles.css" rel="stylesheet" />
   </head>
   <body class="bg-light">
     <nav class="navbar navbar-dark bg-primary mb-4">
@@ -282,13 +284,14 @@ app.listen(port, "0.0.0.0", () => {
   console.log("Dukaan API listening on port " + port);
 });
 `,
+        "frontend/styles.css": TAILWIND_PACK_CSS,
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeBrand} — Inventory &amp; Billing</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="./styles.css" rel="stylesheet" />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100 p-6">
     <div class="max-w-3xl mx-auto space-y-6">
@@ -407,13 +410,14 @@ async def solve_doubt(body: DoubtRequest):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,
+        "frontend/styles.css": TAILWIND_PACK_CSS,
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeBrand} — Student AI Portal</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="./styles.css" rel="stylesheet" />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100 p-6 flex items-center justify-center">
     <div class="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
