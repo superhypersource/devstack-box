@@ -4,13 +4,24 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ## Commands
 
+### Verification (matches `.github/workflows/ci.yml`)
+
+```bash
+npm run lint
+npm run format:check
+npm run secret-check
+npm test
+node ./bin/devstack.js --help
+```
+
+### Local Tooling & Hooks
+
 - Install Git hooks: `git config core.hooksPath .githooks` (or `npm run hooks:install`)
-- Lint (Biome): `npm run lint`
-- Format check (Biome): `npm run format:check`
 - Format write (Biome): `npm run format`
-- Secret scan: `npm run secret-check` (or `npm run secret-check:staged` for staged diffs)
-- Run tests: `node --test`
-- CLI help: `node ./bin/devstack.js --help`
+- Secret scan (staged diffs): `npm run secret-check:staged`
+
+### Runtime
+
 - Start MCP stdio server: `node ./bin/devstack.js --mcp`
 - Start Browser Studio UI: `node ./bin/devstack.js --ui --port 4173`
 

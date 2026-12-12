@@ -6,6 +6,26 @@ import { resolveTimeoutMs, runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_CLONE_TIMEOUT_MS = 60_000;
 
+const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
+
+const TEXT_MANIFEST_PATHS = [
+  "package.json",
+  "frontend/package.json",
+  "backend/package.json",
+  "requirements.txt",
+  "backend/requirements.txt",
+  "go.mod",
+  "backend/go.mod",
+  "index.html",
+  "frontend/index.html",
+];
+
+const EXISTENCE_MANIFEST_PATHS = [
+  "docker-compose.yml",
+  ".devcontainer/devcontainer.json",
+  ".env.example",
+];
+
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
   if (
@@ -19,6 +39,15 @@ export function resolveGitHubCloneUrl(target) {
     return `https://github.com/${trimmed}.git`;
   }
   return null;
+}
+
+export function parseGitHubRepo(cloneUrl) {
+  const match =
+    /^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]*)\/([a-zA-Z0-9][a-zA-Z0-9_.-]*?)(?:\.git)?$/.exec(
+      cloneUrl || "",
+    );
+  if (!match) return null;
+  return { owner: match[1], repo: match[2] };
 }
 
 export async function defaultCloneRepo(cloneUrl, destDir, options = {}) {
@@ -35,6 +64,93 @@ export async function defaultCloneRepo(cloneUrl, destDir, options = {}) {
       ...(options.env || {}),
     },
   });
+}
+
+function encodeBranchPath(branch) {
+  return String(branch)
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+async function fetchGitHubManifests({
+  owner,
+  repo,
+  fetchFn = globalThis.fetch,
+  githubToken = process.env.GITHUB_TOKEN,
+  timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+}) {
+  if (typeof fetchFn !== "function") {
+    throw new Error("Fetch API is not available");
+  }
+
+  const token = (githubToken || "").trim();
+  const baseHeaders = {
+    "User-Agent": "devstack-box",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  const metaUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const metaRes = await fetchFn(metaUrl, {
+    method: "GET",
+    headers: {
+      ...baseHeaders,
+      Accept: "application/vnd.github+json",
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (metaRes.status !== 200) {
+    throw new Error(`GitHub metadata request failed with status ${metaRes.status}`);
+  }
+
+  const meta = await metaRes.json();
+  const defaultBranch =
+    meta && typeof meta.default_branch === "string" ? meta.default_branch.trim() : "";
+  if (!defaultBranch) {
+    throw new Error("GitHub metadata response missing default_branch");
+  }
+
+  const rawBaseUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeBranchPath(defaultBranch)}`;
+
+  const textPromises = TEXT_MANIFEST_PATHS.map(async (manifestPath) => {
+    const res = await fetchFn(`${rawBaseUrl}/${manifestPath}`, {
+      method: "GET",
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 404) return [manifestPath, null];
+    if (res.status === 200 || res.ok) return [manifestPath, await res.text()];
+    throw new Error(`GitHub raw GET for ${manifestPath} failed with status ${res.status}`);
+  });
+
+  const existencePromises = EXISTENCE_MANIFEST_PATHS.map(async (manifestPath) => {
+    const res = await fetchFn(`${rawBaseUrl}/${manifestPath}`, {
+      method: "HEAD",
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 404) return [manifestPath, false];
+    if (res.status === 200 || res.ok) return [manifestPath, true];
+    throw new Error(`GitHub raw HEAD for ${manifestPath} failed with status ${res.status}`);
+  });
+
+  const [textEntries, existenceEntries] = await Promise.all([
+    Promise.all(textPromises),
+    Promise.all(existencePromises),
+  ]);
+
+  const manifests = Object.fromEntries(textEntries);
+  const existenceMap = Object.fromEntries(existenceEntries);
+
+  return {
+    manifests,
+    existing: {
+      hasDockerCompose: Boolean(existenceMap["docker-compose.yml"]),
+      hasDevContainer: Boolean(existenceMap[".devcontainer/devcontainer.json"]),
+      hasEnvExample: Boolean(existenceMap[".env.example"]),
+    },
+  };
 }
 
 async function readIfExists(filePath) {
@@ -183,55 +299,19 @@ function buildPossibilities({
   return suggestions;
 }
 
-/**
- * Scan a local folder or public GitHub repository (URL or owner/repo),
- * detect its stack, suggest missing capabilities, and generate container files.
- */
-export async function scanRepository(targetPath, options = {}) {
-  const cloneUrl = resolveGitHubCloneUrl(targetPath);
-  if (cloneUrl) {
-    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
-    const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
-    try {
-      await cloneFn(cloneUrl, tmpCloneDir);
-      const localResult = await scanLocalDirectory(tmpCloneDir);
-      const repoBaseName =
-        path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
-      const detected = { ...localResult.detected, projectName: repoBaseName };
-      return {
-        ...localResult,
-        sourceType: "github",
-        repoUrl: cloneUrl,
-        path: cloneUrl,
-        detected,
-        generatedFiles: generateStackFiles(detected),
-      };
-    } finally {
-      await fs.rm(tmpCloneDir, { recursive: true, force: true });
-    }
-  }
-
-  return scanLocalDirectory(targetPath);
-}
-
-async function scanLocalDirectory(targetPath) {
-  const resolved = path.resolve(targetPath);
-  const stat = await fs.stat(resolved).catch(() => null);
-  if (!stat || !stat.isDirectory()) {
-    throw new Error(`Directory not found: "${resolved}"`);
-  }
-
-  const rootPkg = await readIfExists(path.join(resolved, "package.json"));
-  const frontendPkg = await readIfExists(path.join(resolved, "frontend/package.json"));
-  const backendPkg = await readIfExists(path.join(resolved, "backend/package.json"));
-  const rootReq = await readIfExists(path.join(resolved, "requirements.txt"));
-  const backendReq = await readIfExists(path.join(resolved, "backend/requirements.txt"));
-  const goMod =
-    (await readIfExists(path.join(resolved, "go.mod"))) ||
-    (await readIfExists(path.join(resolved, "backend/go.mod")));
-  const indexHtml =
-    (await readIfExists(path.join(resolved, "index.html"))) ||
-    (await readIfExists(path.join(resolved, "frontend/index.html")));
+export function analyzeManifests({
+  manifests = {},
+  existing = {},
+  projectName = "scanned-app",
+  generateStackFilesFn = generateStackFiles,
+}) {
+  const rootPkg = manifests["package.json"] ?? null;
+  const frontendPkg = manifests["frontend/package.json"] ?? null;
+  const backendPkg = manifests["backend/package.json"] ?? null;
+  const rootReq = manifests["requirements.txt"] ?? null;
+  const backendReq = manifests["backend/requirements.txt"] ?? null;
+  const goMod = manifests["go.mod"] || manifests["backend/go.mod"] || null;
+  const indexHtml = manifests["index.html"] || manifests["frontend/index.html"] || null;
 
   const pkgSignals = [rootPkg, frontendPkg, backendPkg].map(detectFromPackageJson);
   const pySignals = [rootReq, backendReq].map(detectFromPython);
@@ -264,11 +344,9 @@ async function scanLocalDirectory(targetPath) {
   if (goMod) signals.push("go.mod: Go backend detected");
   if (indexHtml && signals.length === 0) signals.push("index.html: Static web frontend detected");
 
-  const hasDockerCompose = await exists(path.join(resolved, "docker-compose.yml"));
-  const hasDevContainer = await exists(path.join(resolved, ".devcontainer/devcontainer.json"));
-  const hasEnvExample = await exists(path.join(resolved, ".env.example"));
-
-  const projectName = path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
+  const hasDockerCompose = Boolean(existing.hasDockerCompose);
+  const hasDevContainer = Boolean(existing.hasDevContainer);
+  const hasEnvExample = Boolean(existing.hasEnvExample);
 
   const effectiveStack = {
     projectName,
@@ -281,7 +359,7 @@ async function scanLocalDirectory(targetPath) {
     ai,
   };
 
-  const generatedFiles = generateStackFiles(effectiveStack);
+  const generatedFiles = generateStackFilesFn(effectiveStack);
   const possibilities = buildPossibilities({
     ...effectiveStack,
     hasDockerCompose,
@@ -289,12 +367,109 @@ async function scanLocalDirectory(targetPath) {
   });
 
   return {
-    sourceType: "local",
-    path: resolved,
     detected: effectiveStack,
     signals,
     existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     possibilities,
     generatedFiles,
+  };
+}
+
+/**
+ * Scan a local folder or public GitHub repository (URL or owner/repo),
+ * detect its stack, suggest missing capabilities, and generate container files.
+ */
+export async function scanRepository(targetPath, options = {}) {
+  const cloneUrl = resolveGitHubCloneUrl(targetPath);
+  if (cloneUrl) {
+    const repoBaseName =
+      path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
+    const generateStackFilesFn = options.generateStackFilesFn || generateStackFiles;
+    const shouldTryHttp = Boolean(options.fetchFn) || !options.cloneFn;
+
+    if (shouldTryHttp) {
+      const parsed = parseGitHubRepo(cloneUrl);
+      if (parsed) {
+        try {
+          const { manifests, existing } = await fetchGitHubManifests({
+            owner: parsed.owner,
+            repo: parsed.repo,
+            fetchFn: options.fetchFn || globalThis.fetch,
+            githubToken: options.githubToken,
+            timeoutMs: options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+          });
+          const analysis = analyzeManifests({
+            manifests,
+            existing,
+            projectName: repoBaseName,
+            generateStackFilesFn,
+          });
+          return {
+            sourceType: "github",
+            repoUrl: cloneUrl,
+            path: cloneUrl,
+            ...analysis,
+          };
+        } catch {
+          // Fall back to shallow clone on HTTP auth, rate-limit, server, network, or timeout errors.
+        }
+      }
+    }
+
+    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
+    const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
+    try {
+      await cloneFn(cloneUrl, tmpCloneDir);
+      const localResult = await scanLocalDirectory(tmpCloneDir, {
+        projectName: repoBaseName,
+        generateStackFilesFn,
+      });
+      return {
+        ...localResult,
+        sourceType: "github",
+        repoUrl: cloneUrl,
+        path: cloneUrl,
+      };
+    } finally {
+      await fs.rm(tmpCloneDir, { recursive: true, force: true });
+    }
+  }
+
+  return scanLocalDirectory(targetPath, options);
+}
+
+async function scanLocalDirectory(targetPath, options = {}) {
+  const resolved = path.resolve(targetPath);
+  const stat = await fs.stat(resolved).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    throw new Error(`Directory not found: "${resolved}"`);
+  }
+
+  const textEntries = await Promise.all(
+    TEXT_MANIFEST_PATHS.map(async (relPath) => [
+      relPath,
+      await readIfExists(path.join(resolved, relPath)),
+    ]),
+  );
+  const manifests = Object.fromEntries(textEntries);
+
+  const [hasDockerCompose, hasDevContainer, hasEnvExample] = await Promise.all(
+    EXISTENCE_MANIFEST_PATHS.map((relPath) => exists(path.join(resolved, relPath))),
+  );
+
+  const projectName =
+    options.projectName || path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
+
+  const analysis = analyzeManifests({
+    manifests,
+    existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
+    projectName,
+    generateStackFilesFn: options.generateStackFilesFn || generateStackFiles,
+  });
+
+  return {
+    sourceType: "local",
+    path: resolved,
+    ...analysis,
   };
 }
