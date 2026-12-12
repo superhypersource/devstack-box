@@ -168,12 +168,19 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, options = {}) {
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
     case "devstack_scan_repo": {
-      const scan = await scanRepository(args.target);
+      const allowedRoot =
+        options.allowedRoot !== undefined
+          ? options.allowedRoot
+          : options.workspaceRoot !== undefined
+            ? options.workspaceRoot
+            : process.cwd();
+      const allowRemoteClone = options.allowRemoteClone === true;
+      const scan = await scanRepository(args.target, { allowedRoot, allowRemoteClone });
       return {
         sourceType: scan.sourceType,
         detected: scan.detected,
@@ -199,7 +206,7 @@ async function executeMcpTool(name, args) {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return err(null, -32600, "Invalid Request");
   }
@@ -261,7 +268,7 @@ export async function handleMcpMessage(raw) {
       }
 
       try {
-        const result = await executeMcpTool(toolName, toolArgs);
+        const result = await executeMcpTool(toolName, toolArgs, options);
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -343,7 +350,7 @@ export async function startMcpStdioServer(options = {}) {
       let reply;
       let timer;
       const requestPromise = Promise.race([
-        Promise.resolve().then(() => handleMessage(parsed)),
+        Promise.resolve().then(() => handleMessage(parsed, options)),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             const timeoutErr = new Error(

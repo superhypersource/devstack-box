@@ -5,7 +5,6 @@ import { generateStackFiles } from "./generators.js";
 import { resolveTimeoutMs, runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_CLONE_TIMEOUT_MS = 60_000;
-
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 
 const TEXT_MANIFEST_PATHS = [
@@ -25,6 +24,44 @@ const EXISTENCE_MANIFEST_PATHS = [
   ".devcontainer/devcontainer.json",
   ".env.example",
 ];
+
+function createScanError(statusCode, message, code) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  return err;
+}
+
+function isPathInside(parentDir, candidatePath, { allowEqual = true } = {}) {
+  const rel = path.relative(parentDir, candidatePath);
+  if (rel === "") return allowEqual;
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+async function resolveRealPathWithFallback(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const trailingSegments = [];
+  let current = resolved;
+
+  while (true) {
+    try {
+      const realCurrent = await fs.realpath(current);
+      return trailingSegments.length > 0
+        ? path.join(realCurrent, ...trailingSegments.reverse())
+        : realCurrent;
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      trailingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
 
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
@@ -147,8 +184,14 @@ async function fetchGitHubManifests({
   };
 }
 
-async function readIfExists(filePath) {
+async function readIfExists(filePath, allowedRoot = null) {
   try {
+    if (allowedRoot) {
+      const realFile = await fs.realpath(filePath);
+      if (!isPathInside(allowedRoot, realFile, { allowEqual: false })) {
+        return null;
+      }
+    }
     return await fs.readFile(filePath, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return null;
@@ -156,8 +199,14 @@ async function readIfExists(filePath) {
   }
 }
 
-async function exists(filePath) {
+async function exists(filePath, allowedRoot = null) {
   try {
+    if (allowedRoot) {
+      const realFile = await fs.realpath(filePath);
+      if (!isPathInside(allowedRoot, realFile, { allowEqual: false })) {
+        return false;
+      }
+    }
     await fs.access(filePath);
     return true;
   } catch {
@@ -349,8 +398,24 @@ export function analyzeManifests({
  * detect its stack, suggest missing capabilities, and generate container files.
  */
 export async function scanRepository(targetPath, options = {}) {
+  if (typeof targetPath !== "string" || !targetPath.trim() || targetPath.includes("\0")) {
+    throw createScanError(400, "Invalid scan target: path must be a non-empty string", "SCAN_INVALID_TARGET");
+  }
+
+  const allowedRoot = options.allowedRoot ?? null;
+  const allowRemoteClone =
+    options.allowRemoteClone !== undefined ? Boolean(options.allowRemoteClone) : allowedRoot === null;
+
   const cloneUrl = resolveGitHubCloneUrl(targetPath);
   if (cloneUrl) {
+    if (!allowRemoteClone) {
+      throw createScanError(
+        403,
+        "Remote GitHub repository cloning is disabled for this endpoint",
+        "SCAN_REMOTE_CLONE_DISABLED"
+      );
+    }
+
     const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
     const generateStackFilesFn = options.generateStackFilesFn || generateStackFiles;
     const shouldTryHttp = Boolean(options.fetchFn) || !options.cloneFn;
@@ -389,6 +454,7 @@ export async function scanRepository(targetPath, options = {}) {
     try {
       await cloneFn(cloneUrl, tmpCloneDir);
       const localResult = await scanLocalDirectory(tmpCloneDir, {
+        allowedRoot: tmpCloneDir,
         projectName: repoBaseName,
         generateStackFilesFn,
       });
@@ -403,23 +469,92 @@ export async function scanRepository(targetPath, options = {}) {
     }
   }
 
-  return scanLocalDirectory(targetPath, options);
+  return scanLocalDirectory(targetPath, { ...options, allowedRoot });
+}
+
+async function resolveContainedDirectory(targetPath, allowedRoot) {
+  const realRoot = await resolveRealPathWithFallback(allowedRoot);
+  const candidateLexical = path.resolve(realRoot, targetPath);
+
+  if (!isPathInside(realRoot, candidateLexical, { allowEqual: true })) {
+    throw createScanError(
+      403,
+      "Scan target must be inside the allowed workspace directory",
+      "SCAN_OUTSIDE_ROOT"
+    );
+  }
+
+  let realTarget;
+  try {
+    realTarget = await fs.realpath(candidateLexical);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      const lstatInfo = await fs.lstat(candidateLexical).catch(() => null);
+      if (lstatInfo?.isSymbolicLink()) {
+        throw createScanError(
+          403,
+          "Scan target must be inside the allowed workspace directory",
+          "SCAN_OUTSIDE_ROOT"
+        );
+      }
+      const fallbackReal = await resolveRealPathWithFallback(candidateLexical);
+      if (!isPathInside(realRoot, fallbackReal, { allowEqual: true })) {
+        throw createScanError(
+          403,
+          "Scan target must be inside the allowed workspace directory",
+          "SCAN_OUTSIDE_ROOT"
+        );
+      }
+      throw createScanError(
+        400,
+        "Directory not found inside the allowed workspace directory",
+        "SCAN_NOT_FOUND"
+      );
+    }
+    throw err;
+  }
+
+  if (!isPathInside(realRoot, realTarget, { allowEqual: true })) {
+    throw createScanError(
+      403,
+      "Scan target must be inside the allowed workspace directory",
+      "SCAN_OUTSIDE_ROOT"
+    );
+  }
+
+  return { resolved: realTarget, realRoot };
 }
 
 async function scanLocalDirectory(targetPath, options = {}) {
-  const resolved = path.resolve(targetPath);
+  const allowedRoot = options.allowedRoot ?? null;
+  let resolved;
+  let realRoot = null;
+
+  if (allowedRoot !== null && allowedRoot !== undefined) {
+    ({ resolved, realRoot } = await resolveContainedDirectory(targetPath, allowedRoot));
+  } else {
+    resolved = path.resolve(targetPath);
+  }
+
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isDirectory()) {
-    throw new Error(`Directory not found: "${resolved}"`);
+    if (realRoot) {
+      throw createScanError(
+        400,
+        "Directory not found inside the allowed workspace directory",
+        "SCAN_NOT_FOUND"
+      );
+    }
+    throw createScanError(400, `Directory not found: "${resolved}"`, "SCAN_NOT_FOUND");
   }
 
   const textEntries = await Promise.all(
-    TEXT_MANIFEST_PATHS.map(async (relPath) => [relPath, await readIfExists(path.join(resolved, relPath))])
+    TEXT_MANIFEST_PATHS.map(async (relPath) => [relPath, await readIfExists(path.join(resolved, relPath), realRoot)])
   );
   const manifests = Object.fromEntries(textEntries);
 
   const [hasDockerCompose, hasDevContainer, hasEnvExample] = await Promise.all(
-    EXISTENCE_MANIFEST_PATHS.map((relPath) => exists(path.join(resolved, relPath)))
+    EXISTENCE_MANIFEST_PATHS.map((relPath) => exists(path.join(resolved, relPath), realRoot))
   );
 
   const projectName =

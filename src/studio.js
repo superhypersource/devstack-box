@@ -315,6 +315,7 @@ function buildPreflightInputFromBody(body) {
  */
 export function createStudioServer(defaultOutDir = process.cwd(), options = {}) {
   const csrfToken = crypto.randomBytes(32).toString("hex");
+  const allowRemoteClone = options.allowRemoteClone === true;
   const maxBodyBytes =
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
@@ -398,7 +399,10 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       if (req.method === "POST" && url.pathname === "/api/scan") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
-        const result = await scanRepository(body.path);
+        const result = await scanRepository(body.path, {
+          allowedRoot: defaultOutDir,
+          allowRemoteClone,
+        });
         sendJson(res, 200, result);
         return;
       }
@@ -446,12 +450,19 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      const statusCode = err instanceof HttpError ? err.statusCode : 400;
+      const statusCode =
+        err instanceof HttpError
+          ? err.statusCode
+          : Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+            ? err.statusCode
+            : 400;
       const extraHeaders = statusCode === 413 ? { Connection: "close" } : {};
       const payload =
         err instanceof HttpError && err.extra
           ? { error: err.message, ...err.extra }
-          : { error: err.message };
+          : err?.code
+            ? { error: err.message, code: err.code }
+            : { error: err.message };
       sendJson(res, statusCode, payload, extraHeaders);
     }
   });
@@ -462,11 +473,13 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
 export async function startStudioServer({
   port = 4173,
   outDir = process.cwd(),
+  allowRemoteClone = false,
   shutdownTimeoutMs,
   registerSignals = true,
 } = {}) {
   let lifecycle = null;
   const server = createStudioServer(outDir, {
+    allowRemoteClone,
     isDraining: () => Boolean(lifecycle?.isDraining()),
   });
   lifecycle = createHttpLifecycle(server, {
