@@ -6,6 +6,30 @@ function generateSecret() {
   return crypto.randomBytes(16).toString("hex");
 }
 
+const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
+
+const HEALTHCHECKED_SERVICES = new Set([
+  "postgres",
+  "mongodb",
+  "redis",
+  "ollama",
+  "chromadb",
+]);
+
+const DOCKERIGNORE_CONTENT = [
+  "node_modules/",
+  ".next/",
+  ".venv/",
+  "__pycache__/",
+  "*.pyc",
+  ".git/",
+  ".gitignore",
+  ".env",
+  ".env.*",
+  "dist/",
+  "",
+].join("\n");
+
 function parsePortOverride(value, label) {
   if (value === undefined || value === null || value === "") {
     return null;
@@ -53,6 +77,8 @@ const DB_COMPOSE_BUILDERS = {
         `      - "127.0.0.1:\${POSTGRES_PORT:-${hostPort}}:5432"`,
         "    volumes:",
         "      - postgres_data:/var/lib/postgresql/data",
+        "      - ./db/migrations:/db/migrations:ro",
+        "      - ./db/migrate.sh:/db/migrate.sh:ro",
         "    healthcheck:",
         '      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
         "      interval: 10s",
@@ -86,6 +112,11 @@ const DB_COMPOSE_BUILDERS = {
         `      - "127.0.0.1:\${MONGODB_PORT:-${hostPort}}:27017"`,
         "    volumes:",
         "      - mongo_data:/data/db",
+        "    healthcheck:",
+        '      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand(\'ping\').ok"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -106,11 +137,18 @@ const DB_COMPOSE_BUILDERS = {
         "  redis:",
         "    image: redis:7-alpine",
         "    restart: unless-stopped",
-        '    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+        '    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]',
+        "    environment:",
+        "      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}",
         "    ports:",
         `      - "127.0.0.1:\${REDIS_PORT:-${hostPort}}:6379"`,
         "    volumes:",
         "      - redis_data:/data",
+        "    healthcheck:",
+        '      test: ["CMD-SHELL", \'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep PONG\']',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 5",
         "    networks:",
         "      - devstack-net",
       ],
@@ -134,6 +172,11 @@ const AI_COMPOSE_BUILDERS = {
       `      - "127.0.0.1:\${OLLAMA_PORT:-${hostPort}}:11434"`,
       "    volumes:",
       "      - ollama_data:/root/.ollama",
+      "    healthcheck:",
+      '      test: ["CMD", "ollama", "list"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
       "    networks:",
       "      - devstack-net",
     ],
@@ -154,6 +197,11 @@ const AI_COMPOSE_BUILDERS = {
       `      - "127.0.0.1:\${CHROMADB_PORT:-${hostPort}}:8000"`,
       "    volumes:",
       "      - chroma_data:/chroma/chroma",
+      "    healthcheck:",
+      '      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://localhost:8000/api/v2/heartbeat\')"]',
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
       "    networks:",
       "      - devstack-net",
     ],
@@ -202,6 +250,9 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (meta.id === "bootstrap") {
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
+  } else if (NODE_SERVICE_IDS.has(meta.id)) {
+    // Preserve container-installed node_modules when host folder is bind-mounted over /app
+    lines.push("      - /app/node_modules");
   }
 
   if (envVars.length > 0) {
@@ -214,7 +265,10 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      lines.push(`      - ${dep}`);
+      const condition = HEALTHCHECKED_SERVICES.has(dep)
+        ? "service_healthy"
+        : "service_started";
+      lines.push(`      ${dep}:`, `        condition: ${condition}`);
     }
   }
 
@@ -329,6 +383,83 @@ function buildDevContainer({ projectName, frontend, backend, database, ai, ports
   return JSON.stringify(devcontainer, null, 2) + "\n";
 }
 
+function buildPostgresMigrationRunner() {
+  return `#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+MIGRATIONS_DIR="\${MIGRATIONS_DIR:-\$SCRIPT_DIR/migrations}"
+
+if [ ! -d "$MIGRATIONS_DIR" ]; then
+  echo "Migrations directory not found: $MIGRATIONS_DIR" >&2
+  exit 1
+fi
+
+if [ -z "\${DATABASE_URL:-}" ]; then
+  PGUSER="\${PGUSER:-\${POSTGRES_USER:-appuser}}"
+  PGDATABASE="\${PGDATABASE:-\${POSTGRES_DB:-appdb}}"
+  if [ -z "\${PGPASSWORD:-}" ] && [ -n "\${POSTGRES_PASSWORD:-}" ]; then
+    PGPASSWORD="$POSTGRES_PASSWORD"
+    export PGPASSWORD
+  fi
+  export PGUSER PGDATABASE
+fi
+
+run_psql() {
+  if [ -n "\${DATABASE_URL:-}" ]; then
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "$@"
+  else
+    psql -v ON_ERROR_STOP=1 "$@"
+  fi
+}
+
+run_psql -q <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+SQL
+
+files="$(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)"
+
+if [ -z "$files" ]; then
+  echo "No SQL migration files found in $MIGRATIONS_DIR."
+  exit 0
+fi
+
+printf '%s\\n' "$files" | while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  version="$(basename "$file")"
+
+  applied="$(run_psql -v version="$version" -Atq <<'SQL'
+SELECT 1 FROM schema_migrations WHERE version = :'version' LIMIT 1;
+SQL
+)"
+
+  if [ "$applied" = "1" ]; then
+    echo "Skipping already applied migration: $version"
+    continue
+  fi
+
+  echo "Applying migration: $version"
+  {
+    printf 'BEGIN;\\n'
+    cat "$file"
+    printf '\\nINSERT INTO schema_migrations (version) VALUES (:'"'"'version'"'"');\\nCOMMIT;\\n'
+  } | run_psql -v version="$version" -q
+  echo "Applied migration: $version"
+done
+`;
+}
+
+function buildStarterPostgresMigration() {
+  return `-- 001_initial.sql
+-- Add your initial PostgreSQL DDL statements below.
+-- Apply pending migrations with:
+--   docker compose exec postgres sh /db/migrate.sh
+`;
+}
+
 function buildProjectReadme({ projectName, frontend, backend, database, ai, ports }) {
   const rows = [
     ["Frontend", frontend.label, ports.frontend ? `http://localhost:${ports.frontend}` : "—"],
@@ -338,6 +469,23 @@ function buildProjectReadme({ projectName, frontend, backend, database, ai, port
   ]
     .map(([layer, label, url]) => `| ${layer} | ${label} | ${url} |`)
     .join("\n");
+
+  const postgresMigrationsSection =
+    database.id === "postgres"
+      ? `
+## Database Migrations
+
+Numbered SQL migrations live in \`db/migrations/\` and are mounted into the \`postgres\` container alongside \`db/migrate.sh\`.
+
+Apply pending migrations against a new or existing \`postgres_data\` volume:
+
+\`\`\`bash
+docker compose exec postgres sh /db/migrate.sh
+\`\`\`
+
+To evolve the schema later without wiping \`postgres_data\`, add a new numbered file such as \`db/migrations/002_add_column.sql\` and re-run the command above. Applied versions are recorded in \`schema_migrations\`, and each migration runs inside a single transaction.
+`
+      : "";
 
   return `# ${projectName}
 
@@ -360,7 +508,7 @@ ${rows}
    docker compose up --build
    \`\`\`
 3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
-`;
+${postgresMigrationsSection}`;
 }
 
 /**
@@ -423,12 +571,20 @@ export function generateStackFiles(rawConfig) {
 
   if (frontend.id !== "none" && FRONTEND_TEMPLATES[frontend.id]) {
     Object.assign(files, FRONTEND_TEMPLATES[frontend.id](projectName, context));
+    files["frontend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (backend.id !== "none" && BACKEND_TEMPLATES[backend.id]) {
     Object.assign(files, BACKEND_TEMPLATES[backend.id](projectName, context));
+    files["backend/.dockerignore"] = DOCKERIGNORE_CONTENT;
   }
   if (ai.id !== "none" && AI_TEMPLATES[ai.id]) {
     Object.assign(files, AI_TEMPLATES[ai.id](projectName, context));
+    files["ai-service/.dockerignore"] = DOCKERIGNORE_CONTENT;
+  }
+
+  if (database.id === "postgres") {
+    files["db/migrate.sh"] = buildPostgresMigrationRunner();
+    files["db/migrations/001_initial.sql"] = buildStarterPostgresMigration();
   }
 
   return files;
