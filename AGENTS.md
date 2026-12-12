@@ -4,7 +4,7 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ## Commands
 
-- Install dependencies & run tests: `npm ci && npm test` (`node --test`)
+- Run tests: `npm test` (`node --test`)
 - CLI help: `node ./bin/devstack.js --help`
 - Start MCP stdio server: `node ./bin/devstack.js --mcp`
 - Start Browser Studio UI: `node ./bin/devstack.js --ui --port 4173`
