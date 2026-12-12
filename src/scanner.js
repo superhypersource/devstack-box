@@ -229,6 +229,7 @@ async function scanLocalDirectory(targetPath, options = {}) {
 
   const hasDockerCompose = await exists(path.join(resolved, "docker-compose.yml"));
   const hasDevContainer = await exists(path.join(resolved, ".devcontainer/devcontainer.json"));
+  const hasEnvExample = await exists(path.join(resolved, ".env.example"));
 
   const projectName = path.basename(resolved).replace(/[^a-zA-Z0-9_-]/g, "-") || "scanned-app";
 
@@ -259,7 +260,7 @@ async function scanLocalDirectory(targetPath, options = {}) {
     path: resolved,
     detected: effectiveStack,
     signals,
-    existing: { hasDockerCompose, hasDevContainer },
+    existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     possibilities,
     generatedFiles,
   };

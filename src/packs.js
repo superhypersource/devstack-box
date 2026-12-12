@@ -470,8 +470,8 @@ export function generateBusinessPackFiles({
     );
   }
 
-  const brand = (brandName || pack.defaultBrand).trim();
-  const phone = (contact || pack.defaultContact).trim();
+  const brand = String(brandName ?? "").trim() || pack.defaultBrand;
+  const phone = String(contact ?? "").trim() || pack.defaultContact;
   const resolvedPorts = resolveStackPorts(
     {
       frontend: findOption("frontend", pack.stack.frontend || "none"),

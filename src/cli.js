@@ -8,6 +8,7 @@ import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
+import { formatDryRunPlan, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
 
@@ -49,7 +50,8 @@ Options:
   --backend-port <num>  Override host port for backend service
   --db-port <num>       Override host port for database service
   --ai-port <num>       Override host port for AI service
-  --force               Overwrite files in an existing non-empty directory
+  --dry-run             Preview planned file actions (create, overwrite, unchanged) without writing
+  --force               Overwrite existing target files without blocking
   --rotate-secrets      Generate fresh random credentials in .env.example instead of reusing existing ones
 `;
 
@@ -57,6 +59,7 @@ export function parseArgs(argv) {
   const args = {
     force: false,
     rotateSecrets: false,
+    dryRun: false,
     list: false,
     help: false,
     ui: false,
@@ -74,6 +77,8 @@ export function parseArgs(argv) {
       args.force = true;
     } else if (token === "--rotate-secrets") {
       args.rotateSecrets = true;
+    } else if (token === "--dry-run") {
+      args.dryRun = true;
     } else if (token === "--ui") {
       args.ui = true;
     } else if (token === "--mcp") {
@@ -208,48 +213,15 @@ async function readExistingEnv(targetDir) {
   }
 }
 
-async function writeGeneratedFiles(targetDir, files, force) {
-  const resolvedTarget = path.resolve(targetDir);
-  let targetExists = false;
-  try {
-    const existing = await fs.readdir(resolvedTarget);
-    targetExists = true;
-    if (existing.length > 0 && !force) {
-      throw new Error(
-        `Target directory "${targetDir}" is not empty. Pass --force to overwrite.`
-      );
-    }
-  } catch (err) {
-    if (err.code !== "ENOENT") throw err;
+function printDryRun(label, targetDir, plan) {
+  console.log(`\nDry run (${label}) for ${targetDir} — no files written:`);
+  for (const line of formatDryRunPlan(plan)) {
+    console.log(line);
   }
+}
 
-  const parentDir = path.dirname(resolvedTarget);
-  await fs.mkdir(parentDir, { recursive: true });
-  const stagingDir = await fs.mkdtemp(path.join(parentDir, ".devstack-stage-"));
-  const written = [];
-
-  try {
-    for (const [relPath, content] of Object.entries(files)) {
-      const stagedPath = path.join(stagingDir, relPath);
-      await fs.mkdir(path.dirname(stagedPath), { recursive: true });
-      await fs.writeFile(stagedPath, content, "utf8");
-      written.push(relPath);
-    }
-
-    if (!targetExists) {
-      await fs.rename(stagingDir, resolvedTarget);
-    } else {
-      for (const relPath of written) {
-        const stagedPath = path.join(stagingDir, relPath);
-        const destPath = path.join(resolvedTarget, relPath);
-        await fs.mkdir(path.dirname(destPath), { recursive: true });
-        await fs.rename(stagedPath, destPath);
-      }
-    }
-    return written;
-  } finally {
-    await fs.rm(stagingDir, { recursive: true, force: true });
-  }
+async function writeGeneratedFiles(targetDir, files, { force = false, dryRun = false } = {}) {
+  return safeWriteFiles(targetDir, files, { force, dryRun });
 }
 
 export async function runCli(argv) {
@@ -322,7 +294,18 @@ export async function runCli(argv) {
     console.log("\nPossibility Engine Suggestions:");
     result.possibilities.forEach((p) => console.log(`  * ${p}`));
 
-    if (args.write) {
+    const existingContainerFiles = [];
+    if (result.existing?.hasDockerCompose) existingContainerFiles.push("docker-compose.yml");
+    if (result.existing?.hasDevContainer) existingContainerFiles.push(".devcontainer/devcontainer.json");
+    if (result.existing?.hasEnvExample) existingContainerFiles.push(".env.example");
+    if (existingContainerFiles.length > 0) {
+      console.log("\nWarning: Existing container files detected:");
+      existingContainerFiles.forEach((file) =>
+        console.log(`  ! ${file} (will block --write unless --force is passed)`)
+      );
+    }
+
+    if (args.write || args.dryRun) {
       if (result.sourceType === "github") {
         const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
         const existingEnv = await readExistingEnv(dest);
@@ -334,16 +317,30 @@ export async function runCli(argv) {
                 rotateSecrets: false,
               })
             : result.generatedFiles;
-        const written = await writeGeneratedFiles(dest, filesToWrite, args.force);
-        console.log(`\nWrote ${written.length} container files to ${dest}`);
+        const outcome = await writeGeneratedFiles(dest, filesToWrite, {
+          force: args.force,
+          dryRun: args.dryRun,
+        });
+        if (outcome.dryRun) {
+          printDryRun("scan", dest, outcome.plan);
+        } else {
+          console.log(`\nWrote ${outcome.written.length} container files to ${dest}`);
+        }
       } else {
-        const written = await writeGeneratedFiles(result.path, result.generatedFiles, args.force);
-        for (const rel of written) {
-          console.log(`  Wrote: ${rel}`);
+        const outcome = await writeGeneratedFiles(result.path, result.generatedFiles, {
+          force: args.force,
+          dryRun: args.dryRun,
+        });
+        if (outcome.dryRun) {
+          printDryRun("scan", result.path, outcome.plan);
+        } else {
+          for (const rel of outcome.written) {
+            console.log(`  Wrote: ${rel}`);
+          }
         }
       }
     } else {
-      console.log("\nRun with --write to write docker-compose.yml and .devcontainer.");
+      console.log("\nRun with --write to write docker-compose.yml and .devcontainer (or --dry-run to preview).");
     }
     return;
   }
@@ -364,8 +361,15 @@ export async function runCli(argv) {
       existingEnv,
       rotateSecrets: args.rotateSecrets,
     });
-    const written = await writeGeneratedFiles(targetDir, files, args.force);
-    console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${written.length} files)`);
+    const outcome = await writeGeneratedFiles(targetDir, files, {
+      force: args.force,
+      dryRun: args.dryRun,
+    });
+    if (outcome.dryRun) {
+      printDryRun(`pack "${args.pack}"`, targetDir, outcome.plan);
+      return;
+    }
+    console.log(`\nCreated Business Pack "${args.pack}" at ${targetDir} (${outcome.written.length} files)`);
     console.log("\nNext steps:");
     console.log(`  cd ${projectName}`);
     console.log("  cp .env.example .env");
@@ -426,11 +430,19 @@ export async function runCli(argv) {
     existingEnv,
     rotateSecrets: args.rotateSecrets,
   });
-  const written = await writeGeneratedFiles(targetDir, files, args.force);
+  const outcome = await writeGeneratedFiles(targetDir, files, {
+    force: args.force,
+    dryRun: args.dryRun,
+  });
+
+  if (outcome.dryRun) {
+    printDryRun(selection.projectName, targetDir, outcome.plan);
+    return;
+  }
 
   console.log(`\nCreated "${selection.projectName}" at ${targetDir}`);
-  console.log(`Generated ${written.length} files:`);
-  for (const file of written) {
+  console.log(`Generated ${outcome.written.length} files:`);
+  for (const file of outcome.written) {
     console.log(`  - ${file}`);
   }
   console.log("\nNext steps:");
