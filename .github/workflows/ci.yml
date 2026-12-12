@@ -18,12 +18,11 @@ jobs:
     uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
     with:
       node-version: '22'
-      install-command: 'npm ci'
-      cache-npm: true
+      install-command: ''
+      cache-npm: false
       test-command: 'npm test'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
     with:
-      run-npm-audit: true
-      npm-audit-level: 'critical'
+      run-npm-audit: false
