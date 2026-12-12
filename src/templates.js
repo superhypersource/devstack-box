@@ -186,6 +186,138 @@ export default function RootLayout({ children }) {
   }),
 };
 
+export const OLLAMA_HTTP_TIMEOUT_SECONDS = 60.0;
+
+function serializePythonString(value) {
+  return JSON.stringify(String(value))
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function formatPythonTimeout(seconds) {
+  return Number.isInteger(seconds) ? `${seconds}.0` : String(seconds);
+}
+
+/**
+ * Shared builder for FastAPI backends that proxy prompts to a local Ollama container.
+ */
+export function buildFastApiOllamaMainPy({
+  appTitle,
+  healthPayloadExpr,
+  routePath,
+  handlerName,
+  requestModelName,
+  promptExpr = "body.prompt",
+  promptSetupLines = [],
+  errorPrefix = "Ollama error",
+  hasPostgres = false,
+  useDictRow = false,
+  extraGlobals = [],
+  extraModels = [],
+  extraRoutes = [],
+  timeoutSeconds = OLLAMA_HTTP_TIMEOUT_SECONDS,
+}) {
+  const importLines = ["import os", "import httpx"];
+  if (hasPostgres) {
+    importLines.push("import psycopg");
+    if (useDictRow) {
+      importLines.push("from psycopg.rows import dict_row");
+    }
+  }
+  importLines.push(
+    "from fastapi import FastAPI, HTTPException",
+    "from fastapi.middleware.cors import CORSMiddleware",
+    "from pydantic import BaseModel"
+  );
+
+  const globalLines = [
+    ...(hasPostgres ? ['DATABASE_URL = os.getenv("DATABASE_URL")'] : []),
+    ...extraGlobals,
+    'OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")',
+    'OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")',
+  ];
+
+  const modelBlocks = [
+    ...extraModels,
+    `class ${requestModelName}(BaseModel):
+    prompt: str`,
+  ];
+
+  const connectCall = useDictRow
+    ? "psycopg.connect(DATABASE_URL, row_factory=dict_row)"
+    : "psycopg.connect(DATABASE_URL)";
+
+  const helperBlocks = hasPostgres
+    ? [
+        `def get_connection():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
+    try:
+        return ${connectCall}
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc`,
+      ]
+    : [];
+
+  const healthRoute = hasPostgres
+    ? `@app.get("/health")
+def health():
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    return ${healthPayloadExpr}`
+    : `@app.get("/health")
+def health():
+    return ${healthPayloadExpr}`;
+
+  const promptSetupBlock =
+    promptSetupLines.length > 0
+      ? promptSetupLines.map((line) => `    ${line}`).join("\n") + "\n"
+      : "";
+
+  const routeBlocks = [
+    ...helperBlocks,
+    healthRoute,
+    ...extraRoutes,
+    `@app.post(${serializePythonString(routePath)})
+async def ${handlerName}(body: ${requestModelName}):
+${promptSetupBlock}    try:
+        async with httpx.AsyncClient(timeout=${formatPythonTimeout(timeoutSeconds)}) as client:
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": ${promptExpr}, "stream": False},
+            )
+            resp.raise_for_status()
+            return {"reply": resp.json().get("response", "")}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"${errorPrefix}: {exc}") from exc`,
+  ];
+
+  return `${importLines.join("\n")}
+
+app = FastAPI(title=${serializePythonString(appTitle)})
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+${globalLines.join("\n")}
+
+
+${modelBlocks.join("\n\n\n")}
+
+
+${routeBlocks.join("\n\n\n")}
+`;
+}
+
 export const BACKEND_TEMPLATES = {
   express: (projectName, options = {}) => {
     const hasPostgres = options.database === "postgres";
@@ -275,103 +407,20 @@ CMD ["npm", "start"]
     const requirements = reqLines.join("\n") + "\n";
 
     let mainPy;
-    if (hasOllama && hasPostgres) {
-      mainPy = `import os
-import httpx
-import psycopg
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title="${projectName} Universal AI API")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-DATABASE_URL = os.getenv("DATABASE_URL")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class ChatRequest(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    if not DATABASE_URL:
-        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
-    try:
-        with psycopg.connect(DATABASE_URL) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-    return {
-        "status": "ok",
-        "service": "${projectName}-fastapi",
-        "database": "connected",
-        "ollama": OLLAMA_BASE_URL,
-    }
-
-
-@app.post("/api/chat")
-async def chat(body: ChatRequest):
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
-`;
-    } else if (hasOllama) {
-      mainPy = `import os
-import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title="${projectName} Universal AI API")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class ChatRequest(BaseModel):
-    prompt: str
-
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "${projectName}-fastapi", "ollama": OLLAMA_BASE_URL}
-
-
-@app.post("/api/chat")
-async def chat(body: ChatRequest):
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
-`;
+    if (hasOllama) {
+      const healthPayloadExpr = hasPostgres
+        ? `{"status": "ok", "service": ${serializePythonString(`${projectName}-fastapi`)}, "database": "connected", "ollama": OLLAMA_BASE_URL}`
+        : `{"status": "ok", "service": ${serializePythonString(`${projectName}-fastapi`)}, "ollama": OLLAMA_BASE_URL}`;
+      mainPy = buildFastApiOllamaMainPy({
+        appTitle: `${projectName} Universal AI API`,
+        healthPayloadExpr,
+        hasPostgres,
+        routePath: "/api/chat",
+        handlerName: "chat",
+        requestModelName: "ChatRequest",
+        promptExpr: "body.prompt",
+        errorPrefix: "Ollama error",
+      });
     } else if (hasPostgres) {
       mainPy = `import os
 import psycopg

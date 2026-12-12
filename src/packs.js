@@ -1,5 +1,6 @@
 import { findOption } from "./catalog.js";
 import { generateStackFiles, resolveStackPorts } from "./generators.js";
+import { buildFastApiOllamaMainPy } from "./templates.js";
 
 function escapeHtml(value) {
   return String(value)
@@ -44,66 +45,28 @@ export const BUSINESS_PACKS = {
 CREATE INDEX IF NOT EXISTS idx_appointments_visit_date ON appointments (visit_date);
 CREATE INDEX IF NOT EXISTS idx_appointments_phone ON appointments (phone);
 `,
-        "backend/main.py": `import os
-import httpx
-import psycopg
-from psycopg.rows import dict_row
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-DATABASE_URL = os.getenv("DATABASE_URL")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class AppointmentIn(BaseModel):
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "clinic-box", "brand": ${serializeStringLiteral(brand)}, "database": "connected"}`,
+          hasPostgres: true,
+          useDictRow: true,
+          routePath: "/api/receptionist",
+          handlerName: "ai_receptionist",
+          requestModelName: "QuestionIn",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nPatient: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+          extraModels: [
+            `class AppointmentIn(BaseModel):
     patient_name: str
     phone: str
     visit_date: str
-    notes: str = ""
-
-
-class QuestionIn(BaseModel):
-    prompt: str
-
-
-def get_connection():
-    if not DATABASE_URL:
-        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
-    try:
-        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.get("/health")
-def health():
-    try:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-    except HTTPException:
-        raise
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-    return {
-        "status": "ok",
-        "pack": "clinic-box",
-        "brand": ${serializeStringLiteral(brand)},
-        "database": "connected",
-    }
-
-
-@app.get("/api/appointments")
+    notes: str = ""`,
+          ],
+          extraRoutes: [
+            `@app.get("/api/appointments")
 def list_appointments():
     try:
         with get_connection() as conn:
@@ -116,10 +79,8 @@ def list_appointments():
     except HTTPException:
         raise
     except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.post("/api/appointments")
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc`,
+            `@app.post("/api/appointments")
 def create_appointment(item: AppointmentIn):
     try:
         with get_connection() as conn:
@@ -134,23 +95,9 @@ def create_appointment(item: AppointmentIn):
     except HTTPException:
         raise
     except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.post("/api/receptionist")
-async def ai_receptionist(body: QuestionIn):
-    system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc`,
+          ],
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
@@ -470,65 +417,27 @@ app.listen(port, "0.0.0.0", () => {
 
 CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (subject, created_at DESC);
 `,
-        "backend/main.py": `import os
-import httpx
-import psycopg
-from psycopg.rows import dict_row
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-app = FastAPI(title=${serializeStringLiteral(`${brand} Portal API`)})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-DATABASE_URL = os.getenv("DATABASE_URL")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-
-
-class DoubtRequest(BaseModel):
-    prompt: str
-
-
-class StudyNoteIn(BaseModel):
+        "backend/main.py": buildFastApiOllamaMainPy({
+          appTitle: `${brand} Portal API`,
+          healthPayloadExpr: `{"status": "ok", "pack": "coaching-box", "brand": ${serializeStringLiteral(brand)}, "database": "connected"}`,
+          hasPostgres: true,
+          useDictRow: true,
+          routePath: "/api/doubt-solver",
+          handlerName: "solve_doubt",
+          requestModelName: "DoubtRequest",
+          promptSetupLines: [
+            `system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}`,
+          ],
+          promptExpr: 'f"{system}\\nStudent Question: {body.prompt}"',
+          errorPrefix: "Ollama unavailable",
+          extraModels: [
+            `class StudyNoteIn(BaseModel):
     subject: str
     title: str
-    content: str
-
-
-def get_connection():
-    if not DATABASE_URL:
-        raise HTTPException(status_code=503, detail="Database unavailable: DATABASE_URL is not set")
-    try:
-        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.get("/health")
-def health():
-    try:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-    except HTTPException:
-        raise
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-    return {
-        "status": "ok",
-        "pack": "coaching-box",
-        "brand": ${serializeStringLiteral(brand)},
-        "database": "connected",
-    }
-
-
-@app.get("/api/notes")
+    content: str`,
+          ],
+          extraRoutes: [
+            `@app.get("/api/notes")
 def list_notes():
     try:
         with get_connection() as conn:
@@ -541,10 +450,8 @@ def list_notes():
     except HTTPException:
         raise
     except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.post("/api/notes", status_code=201)
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc`,
+            `@app.post("/api/notes", status_code=201)
 def create_note(note: StudyNoteIn):
     try:
         with get_connection() as conn:
@@ -559,23 +466,9 @@ def create_note(note: StudyNoteIn):
     except HTTPException:
         raise
     except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
-
-
-@app.post("/api/doubt-solver")
-async def solve_doubt(body: DoubtRequest):
-    system = ${serializeStringLiteral(`You are a helpful AI tutor at ${brand}. Explain clearly step by step.`)}
-    try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
-            )
-            resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
-`,
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc`,
+          ],
+        }),
         "frontend/index.html": `<!doctype html>
 <html lang="en">
   <head>
