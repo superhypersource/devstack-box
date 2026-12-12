@@ -304,7 +304,13 @@ export async function runCli(argv) {
           console.log(`\nWrote ${outcome.written.length} container files to ${dest}`);
         }
       } else {
-        const targetFiles = ["docker-compose.yml", ".devcontainer/devcontainer.json", ".env.example"];
+        const targetFiles = [
+          "docker-compose.yml",
+          ".devcontainer/devcontainer.json",
+          ".env.example",
+          "db/migrate.sh",
+          "db/migrations/001_initial.sql",
+        ];
         const filesToWrite = {};
         for (const rel of targetFiles) {
           if (result.generatedFiles[rel]) {

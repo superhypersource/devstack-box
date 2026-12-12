@@ -630,7 +630,9 @@ test("Business-in-a-Box packs support white-label branding and CLI --pack", asyn
   assert.match(clinic["frontend/index.html"], /Sharma Health Clinic/);
   assert.match(clinic["frontend/index.html"], /\+91-99999-11111/);
   assert.match(clinic["backend/main.py"], /\/api\/receptionist/);
-  assert.match(clinic["db/init.sql"], /CREATE TABLE IF NOT EXISTS appointments/);
+  assert.equal(clinic["db/init.sql"], undefined);
+  assert.match(clinic["db/migrations/001_initial.sql"], /CREATE TABLE IF NOT EXISTS appointments/);
+  assert.ok(clinic["db/migrate.sh"]);
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-pack-"));
   try {
@@ -1275,6 +1277,123 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
     assert.equal(responses[10].result.isError, false);
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
+  }
+});
+
+test("Business Packs emit hardened PostgreSQL DDL with DATE, TIMESTAMPTZ, CHECK constraints, indexes, and versioned migrations", () => {
+  const clinic = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-test" });
+  const dukaan = generateBusinessPackFiles({ packId: "dukaan-box", projectName: "dukaan-test" });
+  const coaching = generateBusinessPackFiles({ packId: "coaching-box", projectName: "coaching-test" });
+
+  for (const [packId, files] of [
+    ["clinic-box", clinic],
+    ["dukaan-box", dukaan],
+    ["coaching-box", coaching],
+  ]) {
+    assert.equal(files["db/init.sql"], undefined, `${packId} should not emit unversioned db/init.sql`);
+    assert.ok(files["db/migrations/001_initial.sql"], `${packId} must emit db/migrations/001_initial.sql`);
+    assert.ok(files["db/migrate.sh"], `${packId} must emit db/migrate.sh`);
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /TIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/,
+      `${packId} must use TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+    );
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /CHECK\s*\(/,
+      `${packId} must include CHECK constraints`
+    );
+    assert.match(
+      files["db/migrations/001_initial.sql"],
+      /CREATE INDEX IF NOT EXISTS/,
+      `${packId} must include CREATE INDEX statements`
+    );
+  }
+
+  // clinic-box specifics
+  const clinicSql = clinic["db/migrations/001_initial.sql"];
+  assert.match(clinicSql, /visit_date\s+DATE\s+NOT NULL/);
+  assert.match(clinicSql, /patient_name\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(clinicSql, /phone\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(clinicSql, /ON appointments\s*\(visit_date\)/);
+  assert.match(clinicSql, /ON appointments\s*\(phone\)/);
+
+  // dukaan-box specifics
+  const dukaanSql = dukaan["db/migrations/001_initial.sql"];
+  assert.match(dukaanSql, /name\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(dukaanSql, /sku\s+TEXT\s+UNIQUE\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(dukaanSql, /stock\s+INTEGER\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(stock >= 0\)/);
+  assert.match(dukaanSql, /price\s+NUMERIC\(10,\s*2\)\s+NOT NULL\s+DEFAULT 0\s+CHECK\s*\(price >= 0\)/);
+  assert.match(dukaanSql, /ON products\s*\(stock\)\s+WHERE stock <= 5/);
+
+  // coaching-box specifics
+  const coachingSql = coaching["db/migrations/001_initial.sql"];
+  assert.match(coachingSql, /subject\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /title\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /content\s+TEXT\s+NOT NULL\s+CHECK\s*\(/);
+  assert.match(coachingSql, /ON study_notes\s*\(subject,\s*created_at DESC\)/);
+});
+
+test("generateStackFiles emits db/migrate.sh, db/migrations/, Compose mounts, and README docs for all PostgreSQL stacks", async () => {
+  for (const backend of ["fastapi", "express", "gin", "none"]) {
+    const files = generateStackFiles({
+      projectName: `pg-${backend}`,
+      frontend: "none",
+      backend,
+      database: "postgres",
+      ai: "none",
+    });
+
+    assert.ok(files["db/migrate.sh"], `postgres + ${backend} must emit db/migrate.sh`);
+    assert.ok(
+      files["db/migrations/001_initial.sql"],
+      `postgres + ${backend} must emit starter db/migrations/001_initial.sql`
+    );
+
+    const runner = files["db/migrate.sh"];
+    assert.match(runner, /^#!\/bin\/sh/);
+    assert.match(runner, /set -eu/);
+    assert.match(runner, /CREATE TABLE IF NOT EXISTS schema_migrations/);
+    assert.match(runner, /ON_ERROR_STOP=1/);
+    assert.match(runner, /LC_ALL=C sort/);
+    assert.match(runner, /BEGIN;/);
+    assert.match(runner, /COMMIT;/);
+
+    const compose = files["docker-compose.yml"];
+    assert.match(compose, /\.\/db\/migrations:\/db\/migrations:ro/);
+    assert.match(compose, /\.\/db\/migrate\.sh:\/db\/migrate\.sh:ro/);
+
+    const readme = files["README.md"];
+    assert.match(readme, /docker compose exec postgres sh \/db\/migrate\.sh/);
+    assert.match(readme, /postgres_data/);
+  }
+
+  // Non-postgres stacks should not emit Postgres migration files or Compose mounts
+  for (const database of ["mongodb", "redis", "none"]) {
+    const files = generateStackFiles({
+      projectName: `non-pg-${database}`,
+      frontend: "bootstrap",
+      backend: "none",
+      database,
+      ai: "none",
+    });
+    assert.equal(files["db/migrate.sh"], undefined);
+    assert.equal(files["db/migrations/001_initial.sql"], undefined);
+    assert.equal(files["docker-compose.yml"].includes("/db/migrate.sh"), false);
+  }
+
+  // Verify generated db/migrate.sh passes POSIX sh syntax check
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-migrate-sh-"));
+  try {
+    const pgFiles = generateStackFiles({
+      projectName: "syntax-check",
+      database: "postgres",
+    });
+    const scriptPath = path.join(tmpDir, "migrate.sh");
+    await fs.writeFile(scriptPath, pgFiles["db/migrate.sh"], "utf8");
+    await execFileAsync("sh", ["-n", scriptPath]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
 
