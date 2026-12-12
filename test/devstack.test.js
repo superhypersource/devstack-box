@@ -58,11 +58,11 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
   assert.match(compose, /ollama_data:/);
   assert.match(
     compose,
-    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy\s*\n\s+ollama-init:\s*\n\s+condition: service_completed_successfully/
   );
   assert.match(
     compose,
-    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_healthy/
   );
   assert.ok(
     compose.includes(
@@ -101,11 +101,11 @@ test("generateStackFiles emits database healthchecks, Redis AOF persistence, and
   assert.match(mongoCompose, /mongodb:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD", "mongosh", "--quiet", "--eval", "db\.adminCommand\('ping'\)\.ok"\]/);
   assert.match(
     mongoCompose,
-    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_healthy/
   );
   assert.match(
     mongoCompose,
-    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_healthy/
   );
 
   const redisStack = generateStackFiles({
@@ -1908,16 +1908,16 @@ test("database and AI dependency services define healthchecks and gate depends_o
     /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
   );
 
-  // Mixed healthchecked (postgres) + non-healthchecked (ai-service) dependencies
+  // Healthchecked postgres and ai-service dependencies both use condition: service_healthy
   assert.match(
     pgLangchain["docker-compose.yml"],
-    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_healthy/
   );
 
-  // Frontend depending on non-healthchecked backend uses condition: service_started
+  // Frontend depending on healthchecked backend uses condition: service_healthy
   assert.match(
     pgLangchain["docker-compose.yml"],
-    /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+    /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_healthy/
   );
 });
 
@@ -2268,6 +2268,121 @@ test("Browser Studio /api/preflight returns structured status and /api/generate 
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("hardened Compose templates preserve image dependencies under bind mounts", () => {
+  // Node templates add anonymous /app/node_modules volume exclusions
+  const tailwindExpress = generateStackFiles({
+    projectName: "node-stack",
+    frontend: "tailwind",
+    backend: "express",
+    database: "none",
+    ai: "none",
+  });
+  const nodeCompose = tailwindExpress["docker-compose.yml"];
+  const nodeModulesMatches = nodeCompose.match(/- \/app\/node_modules/g) || [];
+  assert.equal(nodeModulesMatches.length, 2, "Expected /app/node_modules exclusion on both tailwind and express");
+
+  const nextjsStack = generateStackFiles({
+    projectName: "next-stack",
+    frontend: "nextjs",
+    backend: "none",
+    database: "none",
+    ai: "none",
+  });
+  assert.ok(nextjsStack["docker-compose.yml"].includes("- /app/node_modules"));
+
+  // Bootstrap serves static files via Nginx and does not add /app/node_modules
+  const bootstrapStack = generateStackFiles({
+    projectName: "static-stack",
+    frontend: "bootstrap",
+    backend: "none",
+    database: "none",
+    ai: "none",
+  });
+  assert.equal(bootstrapStack["docker-compose.yml"].includes("- /app/node_modules"), false);
+
+  // Gin builds binary outside /app so ./backend:/app bind mount does not shadow it
+  const ginStack = generateStackFiles({
+    projectName: "go-stack",
+    frontend: "none",
+    backend: "gin",
+    database: "none",
+    ai: "none",
+  });
+  assert.match(ginStack["backend/Dockerfile"], /go build -o \/usr\/local\/bin\/server \./);
+  assert.match(ginStack["backend/Dockerfile"], /CMD \["\/usr\/local\/bin\/server"\]/);
+});
+
+test("all 8 Compose service types define healthchecks and condition-based depends_on", () => {
+  const combinations = [
+    { name: "pg-ollama", frontend: "tailwind", backend: "fastapi", database: "postgres", ai: "ollama" },
+    { name: "mongo-chroma", frontend: "nextjs", backend: "express", database: "mongodb", ai: "chromadb" },
+    { name: "redis-langchain", frontend: "bootstrap", backend: "gin", database: "redis", ai: "langchain-api" },
+  ];
+
+  for (const combo of combinations) {
+    const files = generateStackFiles({
+      projectName: combo.name,
+      frontend: combo.frontend,
+      backend: combo.backend,
+      database: combo.database,
+      ai: combo.ai,
+    });
+    const compose = files["docker-compose.yml"];
+
+    // No list-form depends_on entries anywhere
+    assert.equal(/depends_on:\s*\n\s+- /.test(compose), false, `${combo.name} must not use list-form depends_on`);
+
+    // Every non-init service defines a healthcheck
+    const servicesSection = compose.split("\nnetworks:")[0];
+    const serviceBlocks = servicesSection.split(/\n(?=  [a-z0-9-]+:\n)/).slice(1);
+    for (const block of serviceBlocks) {
+      const nameMatch = block.match(/^  ([a-z0-9-]+):/);
+      assert.ok(nameMatch, "Expected service name");
+      const svcName = nameMatch[1];
+      if (svcName === "ollama-init") {
+        assert.match(block, /condition: service_healthy/);
+        assert.match(block, /ollama pull/);
+      } else {
+        assert.match(block, /\n    healthcheck:\n/, `${combo.name}/${svcName} must define healthcheck`);
+      }
+    }
+
+    // Frontend waits for backend to be healthy
+    assert.match(compose, /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_healthy/);
+  }
+});
+
+test("devcontainer.json initializeCommand idempotently creates .env from .env.example without overwriting", async () => {
+  const files = generateStackFiles({
+    projectName: "devc-test",
+    frontend: "tailwind",
+    backend: "fastapi",
+    database: "postgres",
+    ai: "ollama",
+  });
+  const devcontainer = JSON.parse(files[".devcontainer/devcontainer.json"]);
+  assert.ok(typeof devcontainer.initializeCommand === "string" && devcontainer.initializeCommand.length > 0);
+  assert.match(devcontainer.initializeCommand, /\.env\.example/);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-initcmd-"));
+  try {
+    await fs.writeFile(path.join(tmpDir, ".env.example"), files[".env.example"], "utf8");
+
+    // 1. First run creates .env from .env.example
+    await execFileAsync("sh", ["-c", devcontainer.initializeCommand], { cwd: tmpDir });
+    const createdEnv = await fs.readFile(path.join(tmpDir, ".env"), "utf8");
+    assert.equal(createdEnv, files[".env.example"]);
+
+    // 2. Second run never overwrites an existing .env
+    await fs.writeFile(path.join(tmpDir, ".env"), "CUSTOM_SECRET=keep-me\n", "utf8");
+    await execFileAsync("sh", ["-c", devcontainer.initializeCommand], { cwd: tmpDir });
+    const preservedEnv = await fs.readFile(path.join(tmpDir, ".env"), "utf8");
+    assert.equal(preservedEnv, "CUSTOM_SECRET=keep-me\n");
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
 
