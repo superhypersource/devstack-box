@@ -2615,3 +2615,50 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("Browser Studio and site use vendored obsidian tokens with zero CDN or raw Tailwind palette classes", async () => {
+  const studioHtml = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+  const studioCss = await fs.readFile(path.resolve("src/studio.css"), "utf8");
+  const siteHtml = await fs.readFile(path.resolve("site/index.html"), "utf8");
+  const siteCss = await fs.readFile(path.resolve("site/site.css"), "utf8");
+
+  for (const html of [studioHtml, siteHtml]) {
+    assert.equal(/cdn\.tailwindcss\.com/i.test(html), false);
+    assert.equal(/\b(slate|zinc)-\d{2,3}\b/.test(html), false);
+    assert.equal(/text-\[(?:[0-9]|1[01])px\]/.test(html), false);
+    assert.equal(/focus:outline-none/.test(html), false);
+    assert.match(html, /href="\.\/devstack-box\.tokens\.css"/);
+  }
+
+  for (const css of [studioCss, siteCss]) {
+    assert.match(css, /:focus-visible/);
+    assert.equal(/outline:\s*none/.test(css), false);
+    assert.equal(/font-size:\s*(?:[0-9]|1[01])(?:\.\d+)?px/.test(css), false);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d/.test(css), false);
+  }
+
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-css-"));
+  const server = createStudioServer(tmpOut);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const tokensRes = await fetch(`${baseUrl}/devstack-box.tokens.css`);
+    assert.equal(tokensRes.status, 200);
+    assert.match(tokensRes.headers.get("content-type") || "", /text\/css/);
+    const tokensBody = await tokensRes.text();
+    assert.ok(tokensBody.includes("--shs-color-surface-void"));
+    assert.ok(tokensBody.includes("--shs-color-accent-primary: #38BDF8"));
+
+    const studioCssRes = await fetch(`${baseUrl}/studio.css`);
+    assert.equal(studioCssRes.status, 200);
+    assert.match(studioCssRes.headers.get("content-type") || "", /text\/css/);
+    const studioCssBody = await studioCssRes.text();
+    assert.ok(studioCssBody.includes("var(--shs-color-surface-void)"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+

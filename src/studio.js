@@ -14,6 +14,16 @@ import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const STUDIO_STATIC_ASSETS = {
+  "/devstack-box.tokens.css": {
+    filePath: path.join(__dirname, "devstack-box.tokens.css"),
+    contentType: "text/css; charset=utf-8",
+  },
+  "/studio.css": {
+    filePath: path.join(__dirname, "studio.css"),
+    contentType: "text/css; charset=utf-8",
+  },
+};
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
@@ -352,6 +362,18 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           "X-Content-Type-Options": "nosniff",
         });
         res.end(html);
+        return;
+      }
+
+      if (req.method === "GET" && Object.prototype.hasOwnProperty.call(STUDIO_STATIC_ASSETS, url.pathname)) {
+        const asset = STUDIO_STATIC_ASSETS[url.pathname];
+        const css = await fs.readFile(asset.filePath, "utf8");
+        res.writeHead(200, {
+          "Content-Type": asset.contentType,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(css);
         return;
       }
 
