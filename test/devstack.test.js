@@ -38,8 +38,10 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
 
   assert.ok(files["docker-compose.yml"]);
   assert.ok(files["frontend/Dockerfile"]);
+  assert.ok(files["frontend/.dockerignore"]);
   assert.ok(files["frontend/index.html"].includes("bootstrap@5.3.3"));
   assert.ok(files["backend/Dockerfile"]);
+  assert.ok(files["backend/.dockerignore"]);
   assert.ok(files["backend/server.js"].includes("/health"));
   assert.ok(files[".env.example"].includes("DATABASE_URL="));
   assert.ok(files[".env.example"].includes("OLLAMA_BASE_URL="));
@@ -52,7 +54,14 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
   const compose = files["docker-compose.yml"];
   assert.match(compose, /postgres_data:/);
   assert.match(compose, /ollama_data:/);
-  assert.match(compose, /depends_on:\s*\n\s*- postgres\s*\n\s*- ollama/);
+  assert.match(
+    compose,
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
+  );
+  assert.match(
+    compose,
+    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+  );
 });
 
 test("generateStackFiles builds AI LangChain microservice when selected", () => {
@@ -1045,6 +1054,159 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
   }
+});
+
+test("Node.js services isolate /app/node_modules with anonymous volumes while bootstrap stays read-only", () => {
+  const tailwindExpress = generateStackFiles({
+    projectName: "node-stack",
+    frontend: "tailwind",
+    backend: "express",
+    database: "none",
+    ai: "none",
+  });
+  const nextFastapi = generateStackFiles({
+    projectName: "next-py",
+    frontend: "nextjs",
+    backend: "fastapi",
+    database: "none",
+    ai: "none",
+  });
+  const bootstrapGin = generateStackFiles({
+    projectName: "static-go",
+    frontend: "bootstrap",
+    backend: "gin",
+    database: "none",
+    ai: "none",
+  });
+
+  // tailwind + express both get anonymous /app/node_modules alongside host bind mounts
+  assert.match(
+    tailwindExpress["docker-compose.yml"],
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/
+  );
+  assert.match(
+    tailwindExpress["docker-compose.yml"],
+    /backend:[\s\S]*?volumes:\s*\n\s+- \.\/backend:\/app\s*\n\s+- \/app\/node_modules/
+  );
+
+  // nextjs gets anonymous /app/node_modules; fastapi does not
+  assert.match(
+    nextFastapi["docker-compose.yml"],
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/
+  );
+  assert.doesNotMatch(
+    nextFastapi["docker-compose.yml"],
+    /backend:[\s\S]*?- \/app\/node_modules/
+  );
+
+  // bootstrap keeps read-only nginx mount; neither bootstrap nor gin gets /app/node_modules
+  assert.match(
+    bootstrapGin["docker-compose.yml"],
+    /frontend:[\s\S]*?volumes:\s*\n\s+- \.\/frontend:\/usr\/share\/nginx\/html:ro/
+  );
+  assert.equal(bootstrapGin["docker-compose.yml"].includes("/app/node_modules"), false);
+});
+
+test("gin Dockerfile compiles and executes server binary at /usr/local/bin/server", () => {
+  const files = generateStackFiles({
+    projectName: "go-api",
+    frontend: "none",
+    backend: "gin",
+    database: "redis",
+    ai: "none",
+  });
+
+  const dockerfile = files["backend/Dockerfile"];
+  assert.match(dockerfile, /WORKDIR \/app/);
+  assert.match(dockerfile, /RUN go build -o \/usr\/local\/bin\/server \./);
+  assert.match(dockerfile, /CMD \["\/usr\/local\/bin\/server"\]/);
+  assert.equal(dockerfile.includes('CMD ["./server"]'), false);
+});
+
+test("generateStackFiles creates .dockerignore in every active buildable service directory", () => {
+  const fullWithLangchain = generateStackFiles({
+    projectName: "all-buildable",
+    frontend: "nextjs",
+    backend: "express",
+    database: "postgres",
+    ai: "langchain-api",
+  });
+
+  for (const serviceDir of ["frontend", "backend", "ai-service"]) {
+    const content = fullWithLangchain[`${serviceDir}/.dockerignore`];
+    assert.ok(content, `Expected ${serviceDir}/.dockerignore to be generated`);
+    for (const pattern of ["node_modules", ".next", ".venv", "__pycache__", ".git", ".env"]) {
+      assert.ok(
+        content.includes(pattern),
+        `Expected ${serviceDir}/.dockerignore to exclude ${pattern}`
+      );
+    }
+  }
+
+  // Image-only AI services and unselected services should not get .dockerignore files
+  const imageOnlyAi = generateStackFiles({
+    projectName: "image-only-ai",
+    frontend: "none",
+    backend: "fastapi",
+    database: "mongodb",
+    ai: "ollama",
+  });
+  assert.equal(imageOnlyAi["frontend/.dockerignore"], undefined);
+  assert.ok(imageOnlyAi["backend/.dockerignore"]);
+  assert.equal(imageOnlyAi["ai-service/.dockerignore"], undefined);
+});
+
+test("database and AI dependency services define healthchecks and gate depends_on with service_healthy", () => {
+  const mongoChroma = generateStackFiles({
+    projectName: "mongo-chroma-app",
+    frontend: "tailwind",
+    backend: "express",
+    database: "mongodb",
+    ai: "chromadb",
+  });
+  const redisOllama = generateStackFiles({
+    projectName: "redis-ollama-app",
+    frontend: "nextjs",
+    backend: "fastapi",
+    database: "redis",
+    ai: "ollama",
+  });
+  const pgLangchain = generateStackFiles({
+    projectName: "pg-langchain-app",
+    frontend: "tailwind",
+    backend: "express",
+    database: "postgres",
+    ai: "langchain-api",
+  });
+
+  // Healthcheck blocks on all 5 database/AI services
+  assert.match(mongoChroma["docker-compose.yml"], /mongodb:[\s\S]*?healthcheck:\s*\n\s+test:/);
+  assert.match(mongoChroma["docker-compose.yml"], /chromadb:[\s\S]*?healthcheck:\s*\n\s+test:/);
+  assert.match(redisOllama["docker-compose.yml"], /redis:[\s\S]*?healthcheck:\s*\n\s+test:/);
+  assert.match(redisOllama["docker-compose.yml"], /ollama:[\s\S]*?healthcheck:\s*\n\s+test:/);
+  assert.match(pgLangchain["docker-compose.yml"], /postgres:[\s\S]*?healthcheck:\s*\n\s+test:/);
+
+  // Healthchecked dependencies use condition: service_healthy
+  assert.match(
+    mongoChroma["docker-compose.yml"],
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/
+  );
+  assert.match(
+    redisOllama["docker-compose.yml"],
+    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy\s*\n\s+ollama:\s*\n\s+condition: service_healthy/
+  );
+
+  // Mixed healthchecked (postgres) + non-healthchecked (ai-service) dependencies
+  assert.match(
+    pgLangchain["docker-compose.yml"],
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+  );
+
+  // Frontend depending on non-healthchecked backend uses condition: service_started
+  assert.match(
+    pgLangchain["docker-compose.yml"],
+    /frontend:[\s\S]*?depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+  );
 });
 
 test("preflight checks Docker, Compose, TCP port conflicts, and Compose config validation", async () => {
