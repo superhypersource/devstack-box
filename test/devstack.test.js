@@ -63,6 +63,68 @@ test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", 
     compose,
     /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
   );
+  assert.ok(
+    compose.includes(
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
+    )
+  );
+});
+
+test("generateStackFiles emits database healthchecks, Redis AOF persistence, and gated startup", () => {
+  const pgStack = generateStackFiles({
+    projectName: "pg-app",
+    frontend: "none",
+    backend: "express",
+    database: "postgres",
+    ai: "chromadb",
+  });
+  const pgCompose = pgStack["docker-compose.yml"];
+  assert.ok(
+    pgCompose.includes(
+      'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]'
+    )
+  );
+  assert.match(
+    pgCompose,
+    /depends_on:\s*\n\s+postgres:\s*\n\s+condition: service_healthy\s*\n\s+chromadb:\s*\n\s+condition: service_healthy/
+  );
+
+  const mongoStack = generateStackFiles({
+    projectName: "mongo-app",
+    frontend: "bootstrap",
+    backend: "fastapi",
+    database: "mongodb",
+    ai: "langchain-api",
+  });
+  const mongoCompose = mongoStack["docker-compose.yml"];
+  assert.match(mongoCompose, /mongodb:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD", "mongosh", "--quiet", "--eval", "db\.adminCommand\('ping'\)\.ok"\]/);
+  assert.match(
+    mongoCompose,
+    /depends_on:\s*\n\s+mongodb:\s*\n\s+condition: service_healthy\s*\n\s+ai-service:\s*\n\s+condition: service_started/
+  );
+  assert.match(
+    mongoCompose,
+    /depends_on:\s*\n\s+backend:\s*\n\s+condition: service_started/
+  );
+
+  const redisStack = generateStackFiles({
+    projectName: "redis-app",
+    frontend: "none",
+    backend: "gin",
+    database: "redis",
+    ai: "none",
+  });
+  const redisCompose = redisStack["docker-compose.yml"];
+  assert.ok(
+    redisCompose.includes(
+      'command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]'
+    )
+  );
+  assert.match(redisCompose, /redis:[\s\S]*?healthcheck:\s*\n\s+test: \["CMD-SHELL", 'REDISCLI_AUTH="\$\$REDIS_PASSWORD" redis-cli ping \| grep PONG'\]/);
+  assert.match(
+    redisCompose,
+    /depends_on:\s*\n\s+redis:\s*\n\s+condition: service_healthy/
+  );
 });
 
 test("generateStackFiles builds AI LangChain microservice when selected", () => {
