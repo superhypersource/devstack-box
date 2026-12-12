@@ -28,3 +28,6 @@ jobs:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
     with:
       run-npm-audit: false
+      # Pin super-cli to the last zero-dependency commit until reusable-security-hygiene-v1
+      # installs super-cli's dependencies or super-cli lazy-loads @modelcontextprotocol/sdk.
+      super-cli-ref: '0fac34b5f3e58f0dbc327f1c6cb05bbb1eb72980'
