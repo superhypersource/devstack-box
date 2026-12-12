@@ -167,15 +167,33 @@
 
       <!-- Right Split-Screen Preview -->
       <section class="lg:col-span-7 grid grid-cols-1 md:grid-cols-12">
-        <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Generated Files</h2>
-          <ul id="file-list" class="space-y-1 text-xs"></ul>
-        </div>
-        <div class="md:col-span-8 p-4 flex flex-col">
-          <div class="flex items-center justify-between mb-2">
-            <span id="active-file" class="text-xs font-mono text-sky-400">Select a file</span>
+        <div class="md:col-span-4 border-r border-slate-800 bg-slate-900/40 p-4 space-y-5 overflow-y-auto">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Iteration History</h2>
+              <span id="iteration-count" class="text-[11px] font-mono text-slate-500">0</span>
+            </div>
+            <ul id="iteration-list" class="space-y-1.5 text-xs"></ul>
           </div>
-          <pre id="file-content" class="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre-wrap"></pre>
+          <div class="border-t border-slate-800 pt-4">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Generated Files</h2>
+            <ul id="file-list" class="space-y-1 text-xs"></ul>
+          </div>
+        </div>
+        <div class="md:col-span-8 p-4 flex flex-col gap-4 min-w-0">
+          <div id="trace-panel" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Refinement Trace</h2>
+              <span id="trace-status" class="text-[11px] font-mono text-slate-400">No passes yet</span>
+            </div>
+            <div id="trace-list" class="space-y-1.5 text-xs"></div>
+          </div>
+          <div class="flex-1 flex flex-col min-h-0">
+            <div class="flex items-center justify-between mb-2">
+              <span id="active-file" class="text-xs font-mono text-sky-400">Select a file</span>
+            </div>
+            <pre id="file-content" class="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs font-mono text-slate-200 whitespace-pre-wrap"></pre>
+          </div>
         </div>
       </section>
     </main>
@@ -183,6 +201,8 @@
     <script>
       let currentFiles = {};
       let catalogData = null;
+      const iterationHistory = [];
+      let activeIterationIndex = -1;
 
       function setStatus(msg, isError = false) {
         const el = document.getElementById("status-msg");
@@ -223,18 +243,191 @@
       function renderFiles(files) {
         currentFiles = files || {};
         const list = document.getElementById("file-list");
-        list.innerHTML = "";
+        list.replaceChildren();
         const names = Object.keys(currentFiles);
         names.forEach((name, idx) => {
           const li = document.createElement("li");
           const btn = document.createElement("button");
+          btn.type = "button";
           btn.textContent = name;
           btn.className = "w-full text-left px-2 py-1.5 rounded font-mono hover:bg-slate-800 " + (idx === 0 ? "bg-slate-800 text-sky-300" : "text-slate-300");
           btn.onclick = () => showFile(name);
           li.appendChild(btn);
           list.appendChild(li);
         });
-        if (names.length > 0) showFile(names[0]);
+        if (names.length > 0) {
+          showFile(names[0]);
+        } else {
+          document.getElementById("active-file").textContent = "Select a file";
+          document.getElementById("file-content").textContent = "";
+        }
+      }
+
+      function renderTrace(trace, refinement) {
+        const statusEl = document.getElementById("trace-status");
+        const listEl = document.getElementById("trace-list");
+        listEl.replaceChildren();
+
+        const steps = Array.isArray(trace) ? trace : [];
+        if (steps.length === 0) {
+          statusEl.textContent = "No refinement passes recorded";
+          statusEl.className = "text-[11px] font-mono text-slate-400";
+          return;
+        }
+
+        const passed = refinement ? Boolean(refinement.ok) : Boolean(steps[steps.length - 1]?.preflightOk);
+        const stopReason = refinement?.stopReason || (passed ? "passed" : "failed");
+        statusEl.textContent = `${steps.length} pass${steps.length === 1 ? "" : "es"} • ${stopReason}`;
+        statusEl.className = "text-[11px] font-mono " + (passed ? "text-emerald-400" : "text-amber-300");
+
+        for (const step of steps) {
+          const card = document.createElement("div");
+          card.className = "rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 space-y-1";
+
+          const header = document.createElement("div");
+          header.className = "flex items-center justify-between gap-2";
+          const title = document.createElement("span");
+          title.className = "font-mono text-[11px] font-semibold text-slate-200";
+          title.textContent = `Pass ${step.pass}`;
+          const badge = document.createElement("span");
+          badge.className =
+            "rounded px-1.5 py-0.5 text-[10px] font-semibold " +
+            (step.preflightOk ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300");
+          badge.textContent = step.preflightOk ? "PASS" : "RETRY / FAIL";
+          header.append(title, badge);
+          card.appendChild(header);
+
+          if (Array.isArray(step.changedPorts) && step.changedPorts.length > 0) {
+            const remapLine = document.createElement("p");
+            remapLine.className = "text-[11px] font-mono text-sky-300";
+            remapLine.textContent =
+              "Remapped: " + step.changedPorts.map((c) => `${c.label} ${c.from} -> ${c.to}`).join(", ");
+            card.appendChild(remapLine);
+          }
+
+          if (Array.isArray(step.collidingPorts) && step.collidingPorts.length > 0) {
+            const collideLine = document.createElement("p");
+            collideLine.className = "text-[11px] font-mono text-rose-300";
+            collideLine.textContent =
+              "Colliding: " + step.collidingPorts.map((c) => `${c.label}:${c.port}`).join(", ");
+            card.appendChild(collideLine);
+          }
+
+          if (step.summary) {
+            const summaryLine = document.createElement("p");
+            summaryLine.className = "text-[11px] text-slate-400";
+            summaryLine.textContent = step.summary;
+            card.appendChild(summaryLine);
+          }
+
+          listEl.appendChild(card);
+        }
+      }
+
+      function renderIterationHistory() {
+        const countEl = document.getElementById("iteration-count");
+        const listEl = document.getElementById("iteration-list");
+        countEl.textContent = String(iterationHistory.length);
+        listEl.replaceChildren();
+
+        iterationHistory.forEach((entry, idx) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          const isActive = idx === activeIterationIndex;
+          btn.className =
+            "w-full text-left rounded-lg border px-2.5 py-2 transition " +
+            (isActive
+              ? "border-sky-500/50 bg-slate-800/90 text-slate-100"
+              : "border-slate-800 bg-slate-950/50 text-slate-300 hover:bg-slate-800/60");
+
+          const top = document.createElement("div");
+          top.className = "flex items-center justify-between gap-2";
+          const label = document.createElement("span");
+          label.className = "font-mono text-[11px] font-semibold truncate";
+          label.textContent = `#${entry.id} ${entry.label}`;
+
+          const badge = document.createElement("span");
+          const ok = entry.preflight ? Boolean(entry.preflight.ok) : null;
+          badge.className =
+            "rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 " +
+            (ok === true
+              ? "bg-emerald-500/20 text-emerald-300"
+              : ok === false
+                ? "bg-amber-500/20 text-amber-300"
+                : "bg-slate-700 text-slate-300");
+          badge.textContent = ok === true ? "PASS" : ok === false ? "WARN" : "SCAN";
+          top.append(label, badge);
+
+          const meta = document.createElement("div");
+          meta.className = "text-[10px] text-slate-400 mt-0.5 font-mono";
+          const fileCount = Object.keys(entry.files || {}).length;
+          const passCount = Array.isArray(entry.trace) ? entry.trace.length : 0;
+          meta.textContent = `${fileCount} files` + (passCount > 0 ? ` • ${passCount} pass${passCount === 1 ? "" : "es"}` : "");
+
+          btn.append(top, meta);
+          btn.addEventListener("click", () => selectIteration(idx));
+          li.appendChild(btn);
+          listEl.appendChild(li);
+        });
+      }
+
+      function selectIteration(index) {
+        if (index < 0 || index >= iterationHistory.length) return;
+        activeIterationIndex = index;
+        const entry = iterationHistory[index];
+        renderFiles(entry.files);
+        renderTrace(entry.trace, entry.refinement);
+        if (entry.preflight) {
+          renderPreflight(entry.preflight);
+        }
+        renderIterationHistory();
+      }
+
+      function recordIteration({ label, files, preflight = null, trace = [], refinement = null }) {
+        iterationHistory.push({
+          id: iterationHistory.length + 1,
+          label: label || "stack",
+          files: files || {},
+          preflight,
+          trace: Array.isArray(trace) ? trace : [],
+          refinement,
+        });
+        selectIteration(iterationHistory.length - 1);
+      }
+
+      function renderRationaleList(items) {
+        const list = document.getElementById("rationale-list");
+        list.replaceChildren();
+        for (const reason of Array.isArray(items) ? items : []) {
+          const li = document.createElement("li");
+          li.textContent = String(reason);
+          list.appendChild(li);
+        }
+      }
+
+      function renderScanResults(signals, possibilities) {
+        const container = document.getElementById("scan-results");
+        container.replaceChildren();
+
+        const signalsP = document.createElement("p");
+        signalsP.className = "font-semibold text-sky-400";
+        const signalList = Array.isArray(signals) && signals.length > 0 ? signals.join(", ") : "Generic project";
+        signalsP.textContent = "Signals: " + signalList;
+
+        const headingP = document.createElement("p");
+        headingP.className = "font-semibold text-amber-300 mt-2";
+        headingP.textContent = "Possibility Engine Suggestions:";
+
+        const ul = document.createElement("ul");
+        ul.className = "list-disc pl-4 space-y-1";
+        for (const suggestion of Array.isArray(possibilities) ? possibilities : []) {
+          const li = document.createElement("li");
+          li.textContent = String(suggestion);
+          ul.appendChild(li);
+        }
+
+        container.append(signalsP, headingP, ul);
       }
 
       function showFile(name) {
@@ -378,22 +571,40 @@
         catalogData = await res.json();
 
         const presetSel = document.getElementById("preset-select");
-        presetSel.innerHTML = '<option value="">-- Custom --</option>';
+        presetSel.replaceChildren();
+        const customOpt = document.createElement("option");
+        customOpt.value = "";
+        customOpt.textContent = "-- Custom --";
+        presetSel.appendChild(customOpt);
         for (const [k, v] of Object.entries(catalogData.presets)) {
-          presetSel.innerHTML += `<option value="${k}">${v.label}</option>`;
+          const opt = document.createElement("option");
+          opt.value = k;
+          opt.textContent = v.label;
+          presetSel.appendChild(opt);
         }
 
         const packSel = document.getElementById("pack-select");
-        packSel.innerHTML = '<option value="">-- None --</option>';
+        packSel.replaceChildren();
+        const noneOpt = document.createElement("option");
+        noneOpt.value = "";
+        noneOpt.textContent = "-- None --";
+        packSel.appendChild(noneOpt);
         for (const [k, v] of Object.entries(catalogData.packs || {})) {
-          packSel.innerHTML += `<option value="${k}">${v.label}</option>`;
+          const opt = document.createElement("option");
+          opt.value = k;
+          opt.textContent = v.label;
+          packSel.appendChild(opt);
         }
 
         ["frontend", "backend", "database", "ai"].forEach((cat) => {
           const sel = document.getElementById("sel-" + cat);
-          sel.innerHTML = catalogData.options[cat]
-            .map((o) => `<option value="${o.id}">${o.label}</option>`)
-            .join("");
+          sel.replaceChildren();
+          for (const o of catalogData.options[cat]) {
+            const opt = document.createElement("option");
+            opt.value = o.id;
+            opt.textContent = o.label;
+            sel.appendChild(opt);
+          }
           sel.addEventListener("change", () => {
             updatePortPlaceholders();
             runPreflight();
@@ -445,8 +656,9 @@
         hideConflictBar();
         try {
           const activePack = document.getElementById("pack-select").value;
+          const projectName = document.getElementById("project-name").value.trim() || "my-devstack";
           const data = await postJson("/api/generate", {
-            projectName: document.getElementById("project-name").value.trim() || "my-devstack",
+            projectName,
             pack: activePack || undefined,
             brandName: document.getElementById("brand-name").value.trim() || undefined,
             frontend: document.getElementById("sel-frontend").value,
@@ -457,9 +669,27 @@
             writeToDisk,
             force,
           });
-          renderFiles(data.files);
+          if (data.ports && typeof data.ports === "object") {
+            const remapped = Array.isArray(data.trace) && data.trace.length > 1;
+            if (remapped) {
+              for (const key of ["frontend", "backend", "database", "ai"]) {
+                if (data.ports[key] !== undefined && data.ports[key] !== null) {
+                  document.getElementById("port-" + key).value = String(data.ports[key]);
+                }
+              }
+            }
+          }
+          recordIteration({
+            label: activePack || projectName,
+            files: data.files,
+            preflight: data.preflight || null,
+            trace: data.trace || [],
+            refinement: data.refinement || null,
+          });
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
-          await runPreflight();
+          if (!data.preflight) {
+            await runPreflight();
+          }
         } catch (err) {
           if (writeToDisk && !force && err.status === 409) {
             showConflictBar(err.data?.conflicts || [], err.message);
@@ -488,7 +718,8 @@
           document.getElementById("sel-backend").value = plan.backend;
           document.getElementById("sel-database").value = plan.database;
           document.getElementById("sel-ai").value = plan.ai;
-          document.getElementById("rationale-list").innerHTML = plan.rationale.map((r) => `<li>${r}</li>`).join("");
+          updatePortPlaceholders();
+          renderRationaleList(plan.rationale);
           await triggerGenerate(false);
         } catch (err) {
           setStatus(err.message, true);
@@ -505,12 +736,15 @@
           document.getElementById("sel-backend").value = res.detected.backend;
           document.getElementById("sel-database").value = res.detected.database;
           document.getElementById("sel-ai").value = res.detected.ai;
-          renderFiles(res.generatedFiles);
-          document.getElementById("scan-results").innerHTML = `
-            <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
-            <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
-            <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
-          `;
+          updatePortPlaceholders();
+          renderScanResults(res.signals, res.possibilities);
+          recordIteration({
+            label: "scan:" + (res.detected.projectName || "repo"),
+            files: res.generatedFiles,
+            preflight: null,
+            trace: [],
+            refinement: null,
+          });
           setStatus("Repository scanned & container bundle generated");
         } catch (err) {
           setStatus(err.message, true);

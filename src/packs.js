@@ -91,6 +91,10 @@ def create_appointment(item: AppointmentIn):
     return record
 
 
+OLLAMA_NUM_PREDICT = max(1, int(os.getenv("OLLAMA_NUM_PREDICT", "512")))
+OLLAMA_MAX_RESPONSE_CHARS = max(64, int(os.getenv("OLLAMA_MAX_RESPONSE_CHARS", "8000")))
+
+
 @app.post("/api/receptionist")
 async def ai_receptionist(body: QuestionIn):
     system = ${serializeStringLiteral(`You are the polite clinic receptionist for ${brand}. Contact: ${contact}.`)}
@@ -98,10 +102,21 @@ async def ai_receptionist(body: QuestionIn):
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
                 f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nPatient: {body.prompt}", "stream": False},
+                json={
+                    "model": OLLAMA_MODEL,
+                    "prompt": f"{system}\\nPatient: {body.prompt}",
+                    "stream": False,
+                    "options": {"num_predict": OLLAMA_NUM_PREDICT},
+                },
             )
             resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
+            payload = resp.json()
+            reply = str(payload.get("response", ""))
+            truncated = False
+            if len(reply) > OLLAMA_MAX_RESPONSE_CHARS:
+                reply = reply[:OLLAMA_MAX_RESPONSE_CHARS]
+                truncated = True
+            return {"reply": reply, "truncated": truncated}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,
@@ -392,6 +407,8 @@ app.add_middleware(
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+OLLAMA_NUM_PREDICT = max(1, int(os.getenv("OLLAMA_NUM_PREDICT", "512")))
+OLLAMA_MAX_RESPONSE_CHARS = max(64, int(os.getenv("OLLAMA_MAX_RESPONSE_CHARS", "8000")))
 
 
 class DoubtRequest(BaseModel):
@@ -410,10 +427,21 @@ async def solve_doubt(body: DoubtRequest):
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
                 f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": f"{system}\\nStudent Question: {body.prompt}", "stream": False},
+                json={
+                    "model": OLLAMA_MODEL,
+                    "prompt": f"{system}\\nStudent Question: {body.prompt}",
+                    "stream": False,
+                    "options": {"num_predict": OLLAMA_NUM_PREDICT},
+                },
             )
             resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
+            payload = resp.json()
+            reply = str(payload.get("response", ""))
+            truncated = False
+            if len(reply) > OLLAMA_MAX_RESPONSE_CHARS:
+                reply = reply[:OLLAMA_MAX_RESPONSE_CHARS]
+                truncated = True
+            return {"reply": reply, "truncated": truncated}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 `,

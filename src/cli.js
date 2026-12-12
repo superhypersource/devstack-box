@@ -7,6 +7,7 @@ import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
+import { refineStackWithPreflight } from "./refiner.js";
 import { formatDryRunPlan, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
@@ -51,12 +52,14 @@ Options:
   --ai-port <num>       Override host port for AI service
   --dry-run             Preview planned file actions (create, overwrite, unchanged) without writing
   --force               Overwrite existing target files without blocking
+  --no-refine           Skip preflight port-collision refinement during generation
 `;
 
 export function parseArgs(argv) {
   const args = {
     force: false,
     dryRun: false,
+    noRefine: false,
     list: false,
     help: false,
     ui: false,
@@ -74,6 +77,8 @@ export function parseArgs(argv) {
       args.force = true;
     } else if (token === "--dry-run") {
       args.dryRun = true;
+    } else if (token === "--no-refine") {
+      args.noRefine = true;
     } else if (token === "--ui") {
       args.ui = true;
     } else if (token === "--mcp") {
@@ -210,7 +215,26 @@ async function writeGeneratedFiles(targetDir, files, { force = false, dryRun = f
   return safeWriteFiles(targetDir, files, { force, dryRun });
 }
 
-export async function runCli(argv) {
+function printRefinementTrace(refinement) {
+  if (!refinement || !Array.isArray(refinement.trace) || refinement.trace.length <= 1) {
+    return;
+  }
+  console.log(
+    `\nPreflight Refinement (${refinement.passes}/${refinement.maxPasses} passes, status: ${refinement.stopReason}):`
+  );
+  for (const step of refinement.trace) {
+    const changes =
+      step.changedPorts && step.changedPorts.length > 0
+        ? ` [remapped: ${step.changedPorts.map((c) => `${c.label} ${c.from}->${c.to}`).join(", ")}]`
+        : "";
+    const statusTag = step.preflightOk ? "PASS" : "FAIL";
+    console.log(`  Pass ${step.pass}: [${statusTag}]${changes} ${step.summary}`);
+  }
+}
+
+export async function runCli(argv, options = {}) {
+  const preflightFn =
+    typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
   const args = parseArgs(argv);
 
   if (args.help) {
@@ -339,13 +363,28 @@ export async function runCli(argv) {
 
   if (args.pack) {
     const projectName = args.name || args.pack;
-    const files = generateBusinessPackFiles({
-      packId: args.pack,
-      projectName,
-      brandName: args.brand,
-      contact: args.phone,
-      ports: portOverrides,
-    });
+    let files;
+    let refinement = null;
+    if (args.noRefine) {
+      files = generateBusinessPackFiles({
+        packId: args.pack,
+        projectName,
+        brandName: args.brand,
+        contact: args.phone,
+        ports: portOverrides,
+      });
+    } else {
+      refinement = await refineStackWithPreflight({
+        packId: args.pack,
+        projectName,
+        brandName: args.brand,
+        contact: args.phone,
+        ports: portOverrides,
+        preflightFn,
+      });
+      files = refinement.files;
+      printRefinementTrace(refinement);
+    }
     const outBase = path.resolve(args.out || process.cwd());
     const targetDir = path.join(outBase, projectName);
     const outcome = await writeGeneratedFiles(targetDir, files, {
@@ -410,7 +449,18 @@ export async function runCli(argv) {
 
   const outBase = path.resolve(args.out || process.cwd());
   const targetDir = path.join(outBase, selection.projectName);
-  const files = generateStackFiles({ ...selection, ports: portOverrides });
+  let files;
+  if (args.noRefine) {
+    files = generateStackFiles({ ...selection, ports: portOverrides });
+  } else {
+    const refinement = await refineStackWithPreflight({
+      ...selection,
+      ports: portOverrides,
+      preflightFn,
+    });
+    files = refinement.files;
+    printRefinementTrace(refinement);
+  }
   const outcome = await writeGeneratedFiles(targetDir, files, {
     force: args.force,
     dryRun: args.dryRun,

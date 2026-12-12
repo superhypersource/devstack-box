@@ -254,6 +254,8 @@ app.add_middleware(
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+OLLAMA_NUM_PREDICT = max(1, int(os.getenv("OLLAMA_NUM_PREDICT", "512")))
+OLLAMA_MAX_RESPONSE_CHARS = max(64, int(os.getenv("OLLAMA_MAX_RESPONSE_CHARS", "8000")))
 
 
 class ChatRequest(BaseModel):
@@ -271,10 +273,21 @@ async def chat(body: ChatRequest):
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 f"{OLLAMA_BASE_URL}/api/generate",
-                json={"model": OLLAMA_MODEL, "prompt": body.prompt, "stream": False},
+                json={
+                    "model": OLLAMA_MODEL,
+                    "prompt": body.prompt,
+                    "stream": False,
+                    "options": {"num_predict": OLLAMA_NUM_PREDICT},
+                },
             )
             resp.raise_for_status()
-            return {"reply": resp.json().get("response", "")}
+            payload = resp.json()
+            reply = str(payload.get("response", ""))
+            truncated = False
+            if len(reply) > OLLAMA_MAX_RESPONSE_CHARS:
+                reply = reply[:OLLAMA_MAX_RESPONSE_CHARS]
+                truncated = True
+            return {"reply": reply, "truncated": truncated}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
 `
@@ -352,33 +365,337 @@ CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]
 `,
     "ai-service/requirements.txt": `fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
+httpx>=0.27.0
 langchain-core>=0.3.0
 `,
-    "ai-service/app.py": `import os
-from fastapi import FastAPI
+    "ai-service/app.py": `import ast
+import json
+import operator
+import os
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-app = FastAPI(title="${projectName} AI Service")
+app = FastAPI(title=${JSON.stringify(`${projectName} AI Service`)})
+
+AI_PROVIDER = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+
+AGENT_MAX_STEPS = max(1, int(os.getenv("AGENT_MAX_STEPS", "4")))
+AGENT_MAX_TOKENS = max(1, int(os.getenv("AGENT_MAX_TOKENS", "512")))
+AGENT_TIMEOUT_SECONDS = max(1.0, float(os.getenv("AGENT_TIMEOUT_SECONDS", "45")))
+MAX_RESPONSE_CHARS = max(64, AGENT_MAX_TOKENS * 8)
+
+_SAFE_BIN_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_SAFE_UNARY_OPS: dict[type[ast.unaryop], Callable[[float], float]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def _eval_math_node(node: ast.AST) -> float:
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return float(node.value)
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+        left = _eval_math_node(node.left)
+        right = _eval_math_node(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 100:
+            raise ValueError("Exponent too large")
+        return _SAFE_BIN_OPS[type(node.op)](left, right)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY_OPS:
+        return _SAFE_UNARY_OPS[type(node.op)](_eval_math_node(node.operand))
+    raise ValueError("Unsupported arithmetic expression")
+
+
+def tool_get_utc_time(_arg: str = "") -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def tool_safe_math(expression: str) -> str:
+    expr = str(expression or "").strip()
+    if not expr or len(expr) > 120:
+        return "Invalid arithmetic expression"
+    tree = ast.parse(expr, mode="eval")
+    result = _eval_math_node(tree.body)
+    return str(int(result) if result.is_integer() else round(result, 6))
+
+
+def tool_service_info(_arg: str = "") -> str:
+    return json.dumps(
+        {
+            "service": ${JSON.stringify(`${projectName}-ai-service`)},
+            "provider": AI_PROVIDER,
+            "max_steps": AGENT_MAX_STEPS,
+            "max_tokens": AGENT_MAX_TOKENS,
+            "timeout_seconds": AGENT_TIMEOUT_SECONDS,
+            "tools": sorted(READ_ONLY_TOOLS.keys()),
+        }
+    )
+
+
+# Explicit read-only tool registry. Shell execution and filesystem writes are strictly disallowed.
+READ_ONLY_TOOLS: dict[str, Callable[[str], str]] = {
+    "get_utc_time": tool_get_utc_time,
+    "safe_math": tool_safe_math,
+    "service_info": tool_service_info,
+}
 
 
 class PromptRequest(BaseModel):
     prompt: str
 
 
+def _messages_to_prompt(messages: list[Any]) -> str:
+    lines = []
+    for msg in messages:
+        role = getattr(msg, "type", "user").upper()
+        lines.append(f"{role}: {msg.content}")
+    return "\\n".join(lines)
+
+
+def _messages_to_openai(messages: list[Any]) -> list[dict[str, str]]:
+    role_map = {"system": "system", "human": "user", "ai": "assistant"}
+    return [
+        {"role": role_map.get(getattr(m, "type", "human"), "user"), "content": str(m.content)}
+        for m in messages
+    ]
+
+
+async def call_llm(
+    messages: list[Any],
+    *,
+    max_tokens: int,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    provider = os.getenv("AI_PROVIDER", AI_PROVIDER).strip().lower()
+    if timeout_seconds <= 0:
+        raise TimeoutError("Agent wall-clock timeout reached")
+
+    async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        if provider == "ollama":
+            resp = await client.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={
+                    "model": OLLAMA_MODEL,
+                    "prompt": _messages_to_prompt(messages),
+                    "stream": False,
+                    "options": {"num_predict": max_tokens},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return {
+                "text": str(data.get("response", "")),
+                "hit_token_limit": data.get("done_reason") == "length",
+            }
+
+        if provider == "gemini":
+            api_key = os.getenv("GEMINI_API_KEY", "").strip()
+            if not api_key or api_key == "your-gemini-api-key":
+                raise RuntimeError("GEMINI_API_KEY is not configured")
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{GEMINI_MODEL}:generateContent?key={api_key}"
+            )
+            resp = await client.post(
+                url,
+                json={
+                    "contents": [{"parts": [{"text": _messages_to_prompt(messages)}]}],
+                    "generationConfig": {"maxOutputTokens": max_tokens},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            candidate = (data.get("candidates") or [{}])[0]
+            parts = (candidate.get("content") or {}).get("parts") or []
+            text = "".join(str(p.get("text", "")) for p in parts)
+            return {
+                "text": text,
+                "hit_token_limit": candidate.get("finishReason") == "MAX_TOKENS",
+            }
+
+        if provider == "openai":
+            api_key = os.getenv("OPENAI_API_KEY", "").strip()
+            if not api_key or api_key == "your-openai-api-key":
+                raise RuntimeError("OPENAI_API_KEY is not configured")
+            resp = await client.post(
+                f"{OPENAI_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": OPENAI_MODEL,
+                    "messages": _messages_to_openai(messages),
+                    "max_tokens": max_tokens,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            choice = (data.get("choices") or [{}])[0]
+            text = str((choice.get("message") or {}).get("content", ""))
+            return {
+                "text": text,
+                "hit_token_limit": choice.get("finish_reason") == "length",
+            }
+
+        raise RuntimeError(f"Unsupported AI_PROVIDER: {provider}")
+
+
+def _parse_tool_call(text: str) -> dict[str, str] | None:
+    stripped = text.strip()
+    if not stripped.startswith("{") or not stripped.endswith("}"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("tool"), str):
+        return {"tool": parsed["tool"].strip(), "input": str(parsed.get("input", ""))}
+    return None
+
+
+async def run_bounded_agent(
+    prompt: str,
+    *,
+    max_steps: int = AGENT_MAX_STEPS,
+    max_tokens: int = AGENT_MAX_TOKENS,
+    timeout_seconds: float = AGENT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    start = time.monotonic()
+    steps: list[dict[str, Any]] = []
+    tool_names = ", ".join(sorted(READ_ONLY_TOOLS.keys()))
+    messages: list[Any] = [
+        SystemMessage(
+            content=(
+                "You are a bounded read-only AI assistant. "
+                f"Available read-only tools: {tool_names}. "
+                'To call a tool, respond ONLY with JSON: {"tool": "<name>", "input": "<arg>"}. '
+                "Otherwise, respond directly with your concise final answer."
+            )
+        ),
+        HumanMessage(content=prompt),
+    ]
+
+    reply = ""
+    stop_reason = "completed"
+
+    for step_num in range(1, max_steps + 1):
+        remaining = timeout_seconds - (time.monotonic() - start)
+        if remaining <= 0:
+            stop_reason = "timeout"
+            break
+
+        try:
+            llm_result = await call_llm(
+                messages,
+                max_tokens=max_tokens,
+                timeout_seconds=remaining,
+            )
+        except (TimeoutError, httpx.TimeoutException):
+            stop_reason = "timeout"
+            break
+
+        raw_text = str(llm_result.get("text", ""))
+        hit_token_limit = bool(llm_result.get("hit_token_limit", False))
+        max_chars = max(64, max_tokens * 8)
+        if len(raw_text) > max_chars:
+            raw_text = raw_text[:max_chars]
+            hit_token_limit = True
+
+        if hit_token_limit:
+            reply = raw_text
+            steps.append({"step": step_num, "action": "answer", "output": reply})
+            stop_reason = "max_tokens"
+            break
+
+        tool_call = _parse_tool_call(raw_text)
+        if tool_call is None:
+            reply = raw_text
+            steps.append({"step": step_num, "action": "answer", "output": reply})
+            stop_reason = "completed"
+            break
+
+        tool_name = tool_call["tool"]
+        tool_input = tool_call["input"]
+        tool_fn = READ_ONLY_TOOLS.get(tool_name)
+        if tool_fn is None:
+            observation = f"Blocked tool '{tool_name}': only read-only tools ({tool_names}) are permitted."
+            steps.append(
+                {
+                    "step": step_num,
+                    "action": "tool_blocked",
+                    "tool": tool_name,
+                    "input": tool_input,
+                    "output": observation,
+                }
+            )
+            messages.append(AIMessage(content=raw_text))
+            messages.append(HumanMessage(content=f"Tool observation: {observation}"))
+        else:
+            try:
+                observation = str(tool_fn(tool_input))
+            except Exception as exc:
+                observation = f"Tool error: {exc}"
+            steps.append(
+                {
+                    "step": step_num,
+                    "action": "tool",
+                    "tool": tool_name,
+                    "input": tool_input,
+                    "output": observation,
+                }
+            )
+            messages.append(AIMessage(content=raw_text))
+            messages.append(HumanMessage(content=f"Tool observation ({tool_name}): {observation}"))
+
+        if step_num == max_steps:
+            stop_reason = "max_steps"
+            reply = observation
+
+    elapsed_ms = int((time.monotonic() - start) * 1000)
+    return {
+        "reply": reply,
+        "steps": steps,
+        "stop_reason": stop_reason,
+        "elapsed_ms": elapsed_ms,
+    }
+
+
 @app.get("/health")
 def health():
     return {
         "status": "ok",
-        "model_provider": os.getenv("AI_PROVIDER", "gemini"),
+        "model_provider": os.getenv("AI_PROVIDER", AI_PROVIDER),
+        "limits": {
+            "max_steps": AGENT_MAX_STEPS,
+            "max_tokens": AGENT_MAX_TOKENS,
+            "timeout_seconds": AGENT_TIMEOUT_SECONDS,
+        },
+        "tools": sorted(READ_ONLY_TOOLS.keys()),
     }
 
 
 @app.post("/chat")
-def chat(body: PromptRequest):
-    return {
-        "reply": f"AI service received: {body.prompt}",
-        "note": "Wire GEMINI_API_KEY, OPENAI_API_KEY, or Ollama URL in .env",
-    }
+async def chat(body: PromptRequest):
+    try:
+        return await run_bounded_agent(body.prompt)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI provider error: {exc}") from exc
 `,
   }),
 };

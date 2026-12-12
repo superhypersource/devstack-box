@@ -8,6 +8,7 @@ import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { runPreflightChecks } from "./preflight.js";
+import { refineStackWithPreflight } from "./refiner.js";
 import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 
@@ -380,6 +381,43 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/api/refine") {
+        validatePostRequest(req, host, csrfToken);
+        const body = await readJsonBody(req, maxBodyBytes);
+        const projectName =
+          body.projectName !== undefined && body.projectName !== ""
+            ? validateProjectName(body.projectName)
+            : body.pack
+              ? validateProjectName(body.pack)
+              : undefined;
+        const refinement = await refineStackWithPreflight({
+          idea: body.idea || null,
+          packId: body.pack || body.packId || null,
+          projectName,
+          brandName: body.brandName,
+          contact: body.contact,
+          frontend: body.frontend,
+          backend: body.backend,
+          database: body.database,
+          ai: body.ai,
+          ports: body.ports,
+          maxPasses: body.maxPasses,
+          preflightFn,
+        });
+        let writtenTo = null;
+        if (body.writeToDisk) {
+          writtenTo = await writeBundle(
+            defaultOutDir,
+            body.outDir,
+            refinement.selection.projectName,
+            refinement.files,
+            { force: body.force === true || body.overwrite === true }
+          );
+        }
+        sendJson(res, 200, { ...refinement, writtenTo });
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/api/generate") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
@@ -388,15 +426,48 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
             ? body.projectName
             : body.pack || "my-devstack";
         const projectName = validateProjectName(rawProjectName);
-        const files = body.pack
-          ? generateBusinessPackFiles({
-              packId: body.pack,
-              projectName,
-              brandName: body.brandName,
-              contact: body.contact,
-              ports: body.ports,
-            })
-          : generateStackFiles({ ...body, projectName, ports: body.ports });
+        let files;
+        let refinementMeta = null;
+        let preflightReport = null;
+        let trace = [];
+        let resolvedPorts = body.ports || null;
+
+        if (body.refine === false) {
+          files = body.pack
+            ? generateBusinessPackFiles({
+                packId: body.pack,
+                projectName,
+                brandName: body.brandName,
+                contact: body.contact,
+                ports: body.ports,
+              })
+            : generateStackFiles({ ...body, projectName, ports: body.ports });
+        } else {
+          const refinement = await refineStackWithPreflight({
+            packId: body.pack || null,
+            projectName,
+            brandName: body.brandName,
+            contact: body.contact,
+            frontend: body.frontend,
+            backend: body.backend,
+            database: body.database,
+            ai: body.ai,
+            ports: body.ports,
+            maxPasses: body.maxPasses,
+            preflightFn,
+          });
+          files = refinement.files;
+          resolvedPorts = refinement.ports;
+          preflightReport = refinement.preflight;
+          trace = refinement.trace;
+          refinementMeta = {
+            ok: refinement.ok,
+            stopReason: refinement.stopReason,
+            passes: refinement.passes,
+            maxPasses: refinement.maxPasses,
+          };
+        }
+
         let writtenTo = null;
         if (body.writeToDisk) {
           writtenTo = await writeBundle(
@@ -407,7 +478,14 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
             { force: body.force === true || body.overwrite === true }
           );
         }
-        sendJson(res, 200, { files, writtenTo });
+        sendJson(res, 200, {
+          files,
+          writtenTo,
+          ports: resolvedPorts,
+          preflight: preflightReport,
+          trace,
+          refinement: refinementMeta,
+        });
         return;
       }
 

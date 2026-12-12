@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 import { PRESETS } from "../src/catalog.js";
 import { generateStackFiles } from "../src/generators.js";
-import { parseArgs } from "../src/cli.js";
+import { parseArgs, runCli } from "../src/cli.js";
 import { planStackFromIdea } from "../src/planner.js";
 import {
   checkComposeConfig,
@@ -19,10 +19,11 @@ import {
   formatPreflightReport,
   runPreflightChecks,
 } from "../src/preflight.js";
+import { MAX_REFINEMENT_PASSES, refineStackWithPreflight } from "../src/refiner.js";
 import { resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
-import { handleMcpMessage } from "../src/mcp.js";
+import { createMcpServer, handleMcpMessage } from "../src/mcp.js";
 import { FileConflictError, planFileWrites, safeWriteFiles } from "../src/safe-writer.js";
 
 const execFileAsync = promisify(execFile);
@@ -2141,3 +2142,422 @@ test("Browser Studio POST /api/generate returns 409 with conflicts array until f
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("langchain-api generates bounded multi-step agent loop with langchain-core, read-only tools, and runtime guardrails", async () => {
+  const files = generateStackFiles({
+    projectName: "bounded-agent",
+    frontend: "tailwind",
+    backend: "none",
+    database: "none",
+    ai: "langchain-api",
+  });
+
+  const appPy = files["ai-service/app.py"];
+  const reqTxt = files["ai-service/requirements.txt"];
+  const envExample = files[".env.example"];
+
+  assert.match(reqTxt, /langchain-core>=0\.3\.0/);
+  assert.match(reqTxt, /httpx>=0\.27\.0/);
+  assert.match(appPy, /from langchain_core\.messages import AIMessage, HumanMessage, SystemMessage/);
+  assert.match(appPy, /AGENT_MAX_STEPS/);
+  assert.match(appPy, /AGENT_MAX_TOKENS/);
+  assert.match(appPy, /AGENT_TIMEOUT_SECONDS/);
+  assert.match(appPy, /READ_ONLY_TOOLS/);
+  assert.match(appPy, /"num_predict": max_tokens/);
+  assert.match(appPy, /"maxOutputTokens": max_tokens/);
+  assert.match(appPy, /"max_tokens": max_tokens/);
+  assert.doesNotMatch(appPy, /AI service received:/);
+  assert.match(envExample, /AGENT_MAX_STEPS=4/);
+  assert.match(envExample, /AGENT_MAX_TOKENS=512/);
+  assert.match(envExample, /AGENT_TIMEOUT_SECONDS=45/);
+
+  // Verify valid Python syntax and exercise the bounded agent loop runtime behavior
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-agent-py-"));
+  try {
+    const appPath = path.join(tmpDir, "app.py");
+    await fs.writeFile(appPath, appPy, "utf8");
+
+    const harness = `
+import asyncio, importlib.util, json, sys, types
+
+# Provide lightweight stubs if third-party runtime packages are not installed in test sandbox
+class _Msg:
+    def __init__(self, content):
+        self.content = content
+class SystemMessage(_Msg):
+    type = "system"
+class HumanMessage(_Msg):
+    type = "human"
+class AIMessage(_Msg):
+    type = "ai"
+
+lc_mod = types.ModuleType("langchain_core")
+lc_msgs = types.ModuleType("langchain_core.messages")
+lc_msgs.SystemMessage = SystemMessage
+lc_msgs.HumanMessage = HumanMessage
+lc_msgs.AIMessage = AIMessage
+sys.modules.setdefault("langchain_core", lc_mod)
+sys.modules.setdefault("langchain_core.messages", lc_msgs)
+
+class _TimeoutException(Exception):
+    pass
+httpx_mod = types.ModuleType("httpx")
+httpx_mod.TimeoutException = _TimeoutException
+httpx_mod.AsyncClient = object
+sys.modules.setdefault("httpx", httpx_mod)
+
+class _FastAPI:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+    def get(self, _path):
+        return lambda fn: fn
+    def post(self, _path):
+        return lambda fn: fn
+class _HTTPException(Exception):
+    def __init__(self, status_code, detail):
+        self.status_code = status_code
+        self.detail = detail
+fastapi_mod = types.ModuleType("fastapi")
+fastapi_mod.FastAPI = _FastAPI
+fastapi_mod.HTTPException = _HTTPException
+sys.modules.setdefault("fastapi", fastapi_mod)
+
+class _BaseModel:
+    def __init__(self, **kwargs):
+        for k, v in kwargs.items():
+            setattr(self, k, v)
+pydantic_mod = types.ModuleType("pydantic")
+pydantic_mod.BaseModel = _BaseModel
+sys.modules.setdefault("pydantic", pydantic_mod)
+
+spec = importlib.util.spec_from_file_location("agent_app", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+async def main():
+    # 1. Multi-step tool call -> final answer
+    calls = iter([
+        {"text": json.dumps({"tool": "safe_math", "input": "(12 + 8) * 3"}), "hit_token_limit": False},
+        {"text": "The answer is 60.", "hit_token_limit": False},
+    ])
+    async def mock_llm_1(_msgs, *, max_tokens, timeout_seconds):
+        return next(calls)
+    mod.call_llm = mock_llm_1
+    res1 = await mod.chat(mod.PromptRequest(prompt="compute (12+8)*3"))
+    assert res1["stop_reason"] == "completed", res1
+    assert res1["reply"] == "The answer is 60.", res1
+    assert len(res1["steps"]) == 2 and res1["steps"][0]["tool"] == "safe_math" and res1["steps"][0]["output"] == "60"
+    assert isinstance(res1["elapsed_ms"], int)
+
+    # 2. Disallowed tool is blocked and max_steps stops loop
+    async def mock_llm_blocked(_msgs, *, max_tokens, timeout_seconds):
+        return {"text": json.dumps({"tool": "shell_exec", "input": "rm -rf /"}), "hit_token_limit": False}
+    mod.call_llm = mock_llm_blocked
+    res2 = await mod.run_bounded_agent("run shell", max_steps=2)
+    assert res2["stop_reason"] == "max_steps", res2
+    assert len(res2["steps"]) == 2
+    assert all(s["action"] == "tool_blocked" for s in res2["steps"])
+
+    # 3. Token limit stops immediately
+    async def mock_llm_tokens(_msgs, *, max_tokens, timeout_seconds):
+        return {"text": "partial output", "hit_token_limit": True}
+    mod.call_llm = mock_llm_tokens
+    res3 = await mod.run_bounded_agent("long answer", max_tokens=64)
+    assert res3["stop_reason"] == "max_tokens", res3
+
+    # 4. Timeout stops immediately
+    async def mock_llm_timeout(_msgs, *, max_tokens, timeout_seconds):
+        raise TimeoutError("timed out")
+    mod.call_llm = mock_llm_timeout
+    res4 = await mod.run_bounded_agent("slow prompt", timeout_seconds=1.0)
+    assert res4["stop_reason"] == "timeout", res4
+
+    print("AGENT_LOOP_OK")
+
+asyncio.run(main())
+`;
+    const harnessPath = path.join(tmpDir, "test_agent.py");
+    await fs.writeFile(harnessPath, harness, "utf8");
+    const { stdout } = await execFileAsync("python3", [harnessPath, appPath]);
+    assert.match(stdout, /AGENT_LOOP_OK/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("universal-ai, clinic-box, and coaching-box enforce options.num_predict and AI containers declare CPU and memory limits", async () => {
+  const universalFiles = generateStackFiles({
+    projectName: "u-ai",
+    ...PRESETS["universal-ai"],
+  });
+  const clinicFiles = generateBusinessPackFiles({ packId: "clinic-box", projectName: "clinic-ai" });
+  const coachingFiles = generateBusinessPackFiles({
+    packId: "coaching-box",
+    projectName: "coaching-ai",
+  });
+
+  for (const [label, pyCode] of [
+    ["universal-ai", universalFiles["backend/main.py"]],
+    ["clinic-box", clinicFiles["backend/main.py"]],
+    ["coaching-box", coachingFiles["backend/main.py"]],
+  ]) {
+    assert.match(pyCode, /"options":\s*\{"num_predict":\s*OLLAMA_NUM_PREDICT\}/, label);
+    assert.match(pyCode, /OLLAMA_MAX_RESPONSE_CHARS/, label);
+  }
+
+  // Verify Python syntax compiles cleanly for all three Ollama backends
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-ollama-py-"));
+  try {
+    for (const [name, content] of [
+      ["universal.py", universalFiles["backend/main.py"]],
+      ["clinic.py", clinicFiles["backend/main.py"]],
+      ["coaching.py", coachingFiles["backend/main.py"]],
+    ]) {
+      const filePath = path.join(tmpDir, name);
+      await fs.writeFile(filePath, content, "utf8");
+      await execFileAsync("python3", ["-m", "py_compile", filePath]);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // Verify CPU and memory caps for ollama, chromadb, and ai-service
+  const ollamaCompose = universalFiles["docker-compose.yml"];
+  assert.match(ollamaCompose, /ollama:[\s\S]*?mem_limit:\s*4g[\s\S]*?cpus:\s*2\.0/);
+
+  const chromaFiles = generateStackFiles({
+    projectName: "rag-app",
+    ...PRESETS["ai-rag-studio"],
+  });
+  assert.match(chromaFiles["docker-compose.yml"], /chromadb:[\s\S]*?mem_limit:\s*1g[\s\S]*?cpus:\s*1\.0/);
+
+  const agentFiles = generateStackFiles({
+    projectName: "agent-app",
+    frontend: "tailwind",
+    backend: "none",
+    database: "none",
+    ai: "langchain-api",
+  });
+  assert.match(agentFiles["docker-compose.yml"], /ai-service:[\s\S]*?mem_limit:\s*1g[\s\S]*?cpus:\s*1\.0/);
+});
+
+test("createMcpServer exposes devstack_preflight and devstack_refine_stack with structured reports and port remapping", async () => {
+  const occupiedPorts = new Set([8000, 11434]);
+  const mcpServer = createMcpServer({
+    preflightFn: (input) =>
+      runPreflightChecks({
+        ...input,
+        execFn: async (_cmd, args) => {
+          if (args[0] === "info") return { stdout: "27.4.0\n", stderr: "" };
+          return { stdout: "2.31.0\n", stderr: "" };
+        },
+        checkPortFn: async (port) => ({
+          available: !occupiedPorts.has(port),
+          code: occupiedPorts.has(port) ? "EADDRINUSE" : null,
+          detail: occupiedPorts.has(port)
+            ? `Port ${port} is already in use.`
+            : `Port ${port} is available.`,
+        }),
+      }),
+  });
+
+  const listRes = await mcpServer.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const toolNames = listRes.result.tools.map((t) => t.name);
+  assert.ok(toolNames.includes("devstack_preflight"));
+  assert.ok(toolNames.includes("devstack_refine_stack"));
+
+  // tools/call devstack_preflight
+  const preflightRes = await mcpServer.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "devstack_preflight",
+      arguments: { frontend: "tailwind", backend: "fastapi", database: "none", ai: "ollama" },
+    },
+  });
+  assert.equal(preflightRes.result.isError, false);
+  const report = JSON.parse(preflightRes.result.content[0].text);
+  assert.equal(report.ok, false);
+  assert.equal(report.docker.ok, true);
+  assert.equal(report.compose.ok, true);
+  assert.equal(report.ports.find((p) => p.port === 8000).available, false);
+  assert.equal(report.ports.find((p) => p.port === 11434).available, false);
+
+  // tools/call devstack_refine_stack remaps occupied ports within 3 passes
+  const refineRes = await mcpServer.handleMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "devstack_refine_stack",
+      arguments: {
+        idea: "Offline Hindi doctor advisor AI",
+        projectName: "mcp-refined",
+      },
+    },
+  });
+  assert.equal(refineRes.result.isError, false);
+  const refined = JSON.parse(refineRes.result.content[0].text);
+  assert.equal(refined.ok, true);
+  assert.equal(refined.stopReason, "passed");
+  assert.equal(refined.passes, 2);
+  assert.equal(refined.ports.backend, 8001);
+  assert.equal(refined.ports.ai, 11435);
+  assert.equal(refined.trace.length, 2);
+  assert.equal(refined.trace[1].changedPorts.length, 2);
+  assert.match(refined.generatedFiles["docker-compose.yml"], /BACKEND_PORT:-8001/);
+  assert.match(refined.generatedFiles["docker-compose.yml"], /OLLAMA_PORT:-11435/);
+});
+
+test("refineStackWithPreflight caps retries at 3 passes and stops early when Docker or Compose is missing", async () => {
+  // 1. Early stop when Docker is missing
+  let calls = 0;
+  const missingDocker = await refineStackWithPreflight({
+    projectName: "no-docker",
+    frontend: "tailwind",
+    backend: "fastapi",
+    database: "none",
+    ai: "none",
+    preflightFn: async (input) => {
+      calls += 1;
+      return runPreflightChecks({
+        ...input,
+        execFn: async () => {
+          const err = new Error("spawn docker ENOENT");
+          err.code = "ENOENT";
+          throw err;
+        },
+        checkPortFn: async () => ({ available: false, code: "EADDRINUSE", detail: "in use" }),
+      });
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(missingDocker.ok, false);
+  assert.equal(missingDocker.stopReason, "missing_runtime");
+  assert.equal(missingDocker.passes, 1);
+
+  // 2. Cap at MAX_REFINEMENT_PASSES (3) even when ports keep colliding
+  const alwaysBusy = await refineStackWithPreflight({
+    projectName: "busy-ports",
+    frontend: "tailwind",
+    backend: "fastapi",
+    database: "none",
+    ai: "none",
+    maxPasses: 10,
+    preflightFn: async (input) =>
+      runPreflightChecks({
+        ...input,
+        execFn: async (_cmd, args) => {
+          if (args[0] === "info") return { stdout: "27.4.0\n", stderr: "" };
+          return { stdout: "2.31.0\n", stderr: "" };
+        },
+        checkPortFn: async (port) => ({
+          available: false,
+          code: "EADDRINUSE",
+          detail: `Port ${port} is already in use.`,
+        }),
+      }),
+  });
+  assert.equal(alwaysBusy.maxPasses, MAX_REFINEMENT_PASSES);
+  assert.equal(alwaysBusy.passes, 3);
+  assert.equal(alwaysBusy.stopReason, "max_passes");
+  assert.equal(alwaysBusy.trace.length, 3);
+});
+
+test("CLI and Browser Studio resolve port conflicts automatically via bounded refinement and expose traces", async () => {
+  const occupied = new Set([3000, 8000]);
+  const mockPreflight = (input) =>
+    runPreflightChecks({
+      ...input,
+      execFn: async (_cmd, args) => {
+        if (args[0] === "info") return { stdout: "27.4.0\n", stderr: "" };
+        return { stdout: "2.31.0\n", stderr: "" };
+      },
+      checkPortFn: async (port) => ({
+        available: !occupied.has(port),
+        code: occupied.has(port) ? "EADDRINUSE" : null,
+        detail: occupied.has(port) ? `Port ${port} is in use.` : `Port ${port} is available.`,
+      }),
+    });
+
+  // 1. CLI automatic port remapping
+  const cliOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-cli-refine-"));
+  try {
+    await runCli(["--preset", "universal-ai", "--name", "cli-refined", "--out", cliOut], {
+      preflightFn: mockPreflight,
+    });
+    const compose = await fs.readFile(path.join(cliOut, "cli-refined", "docker-compose.yml"), "utf8");
+    assert.match(compose, /FRONTEND_PORT:-3001/);
+    assert.match(compose, /BACKEND_PORT:-8001/);
+  } finally {
+    await fs.rm(cliOut, { recursive: true, force: true });
+  }
+
+  // 2. Browser Studio POST /api/generate and POST /api/refine
+  const studioOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-refine-"));
+  const server = createStudioServer(studioOut, { preflightFn: mockPreflight });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    const genRes = await fetch(`${baseUrl}/api/generate`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        projectName: "studio-refined",
+        frontend: "tailwind",
+        backend: "fastapi",
+        database: "none",
+        ai: "ollama",
+      }),
+    });
+    assert.equal(genRes.status, 200);
+    const genData = await genRes.json();
+    assert.equal(genData.refinement.ok, true);
+    assert.equal(genData.refinement.passes, 2);
+    assert.equal(genData.ports.frontend, 3001);
+    assert.equal(genData.ports.backend, 8001);
+    assert.equal(genData.trace.length, 2);
+    assert.match(genData.files["docker-compose.yml"], /FRONTEND_PORT:-3001/);
+    assert.match(genData.files["docker-compose.yml"], /BACKEND_PORT:-8001/);
+
+    const refineRes = await fetch(`${baseUrl}/api/refine`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        idea: "Build an AI agent assistant with LangChain",
+        projectName: "idea-refined",
+      }),
+    });
+    assert.equal(refineRes.status, 200);
+    const refineData = await refineRes.json();
+    assert.equal(refineData.ok, true);
+    assert.equal(refineData.selection.ai, "langchain-api");
+    assert.ok(Array.isArray(refineData.trace) && refineData.trace.length >= 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(studioOut, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio studio-ui.html has zero innerHTML writes and includes Iteration History and Refinement Trace views", async () => {
+  const studioHtml = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+  assert.doesNotMatch(studioHtml, /\.innerHTML\s*[+]?=/);
+  assert.match(studioHtml, /id="iteration-list"/);
+  assert.match(studioHtml, /id="trace-panel"/);
+  assert.match(studioHtml, /id="trace-list"/);
+  assert.match(studioHtml, /function renderRationaleList\(/);
+  assert.match(studioHtml, /function renderScanResults\(/);
+  assert.match(studioHtml, /function renderTrace\(/);
+  assert.match(studioHtml, /function renderIterationHistory\(/);
+});
+

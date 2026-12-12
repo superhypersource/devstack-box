@@ -3,6 +3,8 @@ import { STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
+import { runPreflightChecks } from "./preflight.js";
+import { MAX_REFINEMENT_PASSES, refineStackWithPreflight } from "./refiner.js";
 import { scanRepository } from "./scanner.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -104,6 +106,98 @@ export const DEVSTACK_MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "devstack_preflight",
+    description:
+      "Run Docker daemon, Docker Compose CLI, TCP port availability, and optional Compose config preflight checks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectDir: {
+          type: "string",
+          description: "Optional project directory containing docker-compose.yml to validate.",
+        },
+        frontend: {
+          type: "string",
+          enum: STACK_OPTIONS.frontend.map((o) => o.id),
+        },
+        backend: {
+          type: "string",
+          enum: STACK_OPTIONS.backend.map((o) => o.id),
+        },
+        database: {
+          type: "string",
+          enum: STACK_OPTIONS.database.map((o) => o.id),
+        },
+        ai: {
+          type: "string",
+          enum: STACK_OPTIONS.ai.map((o) => o.id),
+        },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "devstack_refine_stack",
+    description:
+      "Run bounded plan -> generate -> preflight -> refine loop (max 3 passes) that automatically remaps colliding host ports and returns structured iteration traces.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        idea: { type: "string", description: "Optional natural-language app idea to plan from." },
+        packId: {
+          type: "string",
+          enum: Object.keys(BUSINESS_PACKS),
+          description: "Optional business pack id.",
+        },
+        projectName: { type: "string" },
+        brandName: { type: "string" },
+        contact: { type: "string" },
+        frontend: {
+          type: "string",
+          enum: STACK_OPTIONS.frontend.map((o) => o.id),
+        },
+        backend: {
+          type: "string",
+          enum: STACK_OPTIONS.backend.map((o) => o.id),
+        },
+        database: {
+          type: "string",
+          enum: STACK_OPTIONS.database.map((o) => o.id),
+        },
+        ai: {
+          type: "string",
+          enum: STACK_OPTIONS.ai.map((o) => o.id),
+        },
+        ports: {
+          type: "object",
+          properties: {
+            frontend: { type: "integer", minimum: 1, maximum: 65535 },
+            backend: { type: "integer", minimum: 1, maximum: 65535 },
+            database: { type: "integer", minimum: 1, maximum: 65535 },
+            ai: { type: "integer", minimum: 1, maximum: 65535 },
+          },
+          additionalProperties: false,
+        },
+        maxPasses: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_REFINEMENT_PASSES,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_MAP = new Map(DEVSTACK_MCP_TOOLS.map((tool) => [tool.name, tool]));
@@ -152,8 +246,28 @@ function validateToolArguments(tool, args) {
     if (propSchema.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
       return `Argument "${key}" must be a number`;
     }
+    if (propSchema.type === "integer" && !Number.isInteger(value)) {
+      return `Argument "${key}" must be an integer`;
+    }
+    if (
+      (propSchema.type === "integer" || propSchema.type === "number") &&
+      typeof value === "number"
+    ) {
+      if (propSchema.minimum !== undefined && value < propSchema.minimum) {
+        return `Argument "${key}" must be >= ${propSchema.minimum}`;
+      }
+      if (propSchema.maximum !== undefined && value > propSchema.maximum) {
+        return `Argument "${key}" must be <= ${propSchema.maximum}`;
+      }
+    }
     if (propSchema.type === "boolean" && typeof value !== "boolean") {
       return `Argument "${key}" must be a boolean`;
+    }
+    if (
+      propSchema.type === "object" &&
+      (typeof value !== "object" || value === null || Array.isArray(value))
+    ) {
+      return `Argument "${key}" must be an object`;
     }
     if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(value)) {
       return `Argument "${key}" must be one of: ${propSchema.enum.join(", ")}`;
@@ -163,7 +277,7 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, { preflightFn = runPreflightChecks } = {}) {
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
@@ -186,6 +300,51 @@ async function executeMcpTool(name, args) {
       const files = generateBusinessPackFiles(args);
       return { files: Object.keys(files), generatedFiles: files };
     }
+    case "devstack_preflight": {
+      const hasSelection = Boolean(args.frontend || args.backend || args.database || args.ai);
+      const selection = hasSelection
+        ? {
+            frontend: args.frontend || "none",
+            backend: args.backend || "none",
+            database: args.database || "none",
+            ai: args.ai || "none",
+            ports: args.ports,
+          }
+        : null;
+      return preflightFn({
+        projectDir: args.projectDir || null,
+        selection,
+      });
+    }
+    case "devstack_refine_stack": {
+      const result = await refineStackWithPreflight({
+        idea: args.idea || null,
+        packId: args.packId || null,
+        projectName: args.projectName,
+        brandName: args.brandName,
+        contact: args.contact,
+        frontend: args.frontend,
+        backend: args.backend,
+        database: args.database,
+        ai: args.ai,
+        ports: args.ports,
+        maxPasses: args.maxPasses,
+        preflightFn,
+      });
+      return {
+        ok: result.ok,
+        stopReason: result.stopReason,
+        passes: result.passes,
+        maxPasses: result.maxPasses,
+        plan: result.plan,
+        selection: result.selection,
+        ports: result.ports,
+        files: Object.keys(result.files),
+        generatedFiles: result.files,
+        preflight: result.preflight,
+        trace: result.trace,
+      };
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -194,7 +353,7 @@ async function executeMcpTool(name, args) {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return err(null, -32600, "Invalid Request");
   }
@@ -256,7 +415,7 @@ export async function handleMcpMessage(raw) {
       }
 
       try {
-        const result = await executeMcpTool(toolName, toolArgs);
+        const result = await executeMcpTool(toolName, toolArgs, options);
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -280,10 +439,20 @@ export async function handleMcpMessage(raw) {
 }
 
 /**
+ * Creates a reusable MCP server instance with optional dependency injection (e.g. preflightFn).
+ */
+export function createMcpServer(options = {}) {
+  return {
+    tools: DEVSTACK_MCP_TOOLS,
+    handleMessage: (raw) => handleMcpMessage(raw, options),
+  };
+}
+
+/**
  * Starts the newline-delimited JSON-RPC 2.0 MCP stdio server.
  * Diagnostics must go to stderr so stdout carries strictly JSON-RPC frames.
  */
-export async function startMcpStdioServer() {
+export async function startMcpStdioServer(options = {}) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   for await (const line of rl) {
@@ -300,7 +469,7 @@ export async function startMcpStdioServer() {
 
     let reply;
     try {
-      reply = await handleMcpMessage(parsed);
+      reply = await handleMcpMessage(parsed, options);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       reply = err(null, -32603, message);
