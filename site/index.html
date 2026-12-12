@@ -19,6 +19,18 @@
     />
     <meta property="og:url" content="https://superhypersource.github.io/devstack-box/" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      :root {
+        --shs-color-accent-focus: #38bdf8;
+      }
+
+      /* Shared SHS focus-visible ring contract (WCAG 2.2 AA) */
+      :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible,
+      .shs-focus-ring:focus-visible {
+        outline: 2px solid var(--shs-color-accent-focus);
+        outline-offset: 2px;
+      }
+    </style>
   </head>
   <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
     <header class="border-b border-zinc-800 bg-zinc-900/70">
@@ -30,19 +42,19 @@
         <div class="flex flex-wrap gap-3 text-sm">
           <a
             href="https://github.com/superhypersource/devstack-box"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500"
+            class="shs-focus-ring rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500"
           >
             GitHub Repo
           </a>
           <a
             href="https://superhypersource.github.io/repostitch/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500"
+            class="shs-focus-ring rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500"
           >
             RepoStitch
           </a>
           <a
             href="https://superhypersource.github.io/super-cli/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500"
+            class="shs-focus-ring rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500"
           >
             Super CLI
           </a>
@@ -112,7 +124,7 @@
         document.getElementById("pack-desc").textContent = item.desc;
         container.querySelectorAll("button").forEach((b) => {
           b.className =
-            "rounded-lg px-3 py-1.5 text-xs font-mono border " +
+            "shs-focus-ring rounded-lg px-3 py-1.5 text-xs font-mono border " +
             (b.dataset.id === item.id
               ? "border-sky-400 bg-sky-500/20 text-sky-300"
               : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-500");
