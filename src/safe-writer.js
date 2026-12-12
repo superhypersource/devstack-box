@@ -109,6 +109,9 @@ export async function safeWriteFiles(targetDir, files, { force = false, dryRun =
     const fullPath = path.resolve(resolvedTargetDir, relPath);
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, content, "utf8");
+    if (relPath.endsWith(".sh")) {
+      await fs.chmod(fullPath, 0o755);
+    }
     written.push(relPath);
   }
 
