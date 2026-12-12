@@ -24,6 +24,7 @@ const TEXT_MANIFEST_PATHS = [
 const EXISTENCE_MANIFEST_PATHS = [
   "docker-compose.yml",
   ".devcontainer/devcontainer.json",
+  ".env.example",
 ];
 
 export function resolveGitHubCloneUrl(target) {
@@ -130,6 +131,7 @@ async function fetchGitHubManifests({
     existing: {
       hasDockerCompose: Boolean(existenceMap["docker-compose.yml"]),
       hasDevContainer: Boolean(existenceMap[".devcontainer/devcontainer.json"]),
+      hasEnvExample: Boolean(existenceMap[".env.example"]),
     },
   };
 }
@@ -305,6 +307,7 @@ export function analyzeManifests({
 
   const hasDockerCompose = Boolean(existing.hasDockerCompose);
   const hasDevContainer = Boolean(existing.hasDevContainer);
+  const hasEnvExample = Boolean(existing.hasEnvExample);
 
   const effectiveStack = {
     projectName,
@@ -324,7 +327,7 @@ export function analyzeManifests({
   return {
     detected: effectiveStack,
     signals,
-    existing: { hasDockerCompose, hasDevContainer },
+    existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     possibilities,
     generatedFiles,
   };
@@ -404,7 +407,7 @@ async function scanLocalDirectory(targetPath, options = {}) {
   );
   const manifests = Object.fromEntries(textEntries);
 
-  const [hasDockerCompose, hasDevContainer] = await Promise.all(
+  const [hasDockerCompose, hasDevContainer, hasEnvExample] = await Promise.all(
     EXISTENCE_MANIFEST_PATHS.map((relPath) => exists(path.join(resolved, relPath)))
   );
 
@@ -413,7 +416,7 @@ async function scanLocalDirectory(targetPath, options = {}) {
 
   const analysis = analyzeManifests({
     manifests,
-    existing: { hasDockerCompose, hasDevContainer },
+    existing: { hasDockerCompose, hasDevContainer, hasEnvExample },
     projectName,
     generateStackFilesFn: options.generateStackFilesFn || generateStackFiles,
   });
