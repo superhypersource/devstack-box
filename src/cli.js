@@ -3,7 +3,7 @@ import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
-import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
+import { BUSINESS_PACKS, generateBusinessPackFiles, getBusinessPacksMetadata } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
@@ -51,6 +51,7 @@ Options:
   --ai-port <num>       Override host port for AI service
   --dry-run             Preview planned file actions (create, overwrite, unchanged) without writing
   --force               Overwrite existing target files without blocking
+  --json                Output machine-readable JSON to stdout (and stderr on errors)
 `;
 
 export function parseArgs(argv) {
@@ -63,6 +64,7 @@ export function parseArgs(argv) {
     write: false,
     mcp: false,
     doctor: false,
+    json: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -80,6 +82,8 @@ export function parseArgs(argv) {
       args.mcp = true;
     } else if (token === "--write") {
       args.write = true;
+    } else if (token === "--json") {
+      args.json = true;
     } else if (token === "--doctor") {
       const next = argv[i + 1];
       if (next && !next.startsWith("--")) {
@@ -219,7 +223,21 @@ export async function runCli(argv) {
   }
 
   if (args.list) {
-    console.log(formatCatalog());
+    if (args.json) {
+      console.log(
+        JSON.stringify(
+          {
+            presets: PRESETS,
+            packs: getBusinessPacksMetadata(),
+            options: STACK_OPTIONS,
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      console.log(formatCatalog());
+    }
     return;
   }
 
@@ -233,7 +251,13 @@ export async function runCli(argv) {
           `Unknown preset "${args.preset}". Valid presets: ${Object.keys(PRESETS).join(", ")}`
         );
       }
-      selection = { ...preset, ports };
+      selection = {
+        frontend: args.frontend || preset.frontend,
+        backend: args.backend || preset.backend,
+        database: args.db || preset.database,
+        ai: args.ai || preset.ai,
+        ports,
+      };
     } else if (args.frontend || args.backend || args.db || args.ai) {
       selection = {
         frontend: args.frontend || "none",
@@ -248,7 +272,11 @@ export async function runCli(argv) {
       projectDir: typeof args.doctor === "string" ? args.doctor : null,
       selection,
     });
-    console.log(formatPreflightReport(report));
+    if (args.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatPreflightReport(report));
+    }
     if (!report.ok) {
       process.exitCode = 1;
     }
@@ -271,26 +299,32 @@ export async function runCli(argv) {
 
   if (args.scan) {
     const result = await scanRepository(args.scan);
-    console.log(`\nScanned: ${result.path}`);
-    console.log("Detected Stack:", JSON.stringify(result.detected));
-    if (result.signals.length > 0) {
-      console.log("Signals:");
-      result.signals.forEach((s) => console.log(`  - ${s}`));
+    let writtenFiles = [];
+    let writtenTo = null;
+
+    if (!args.json) {
+      console.log(`\nScanned: ${result.path}`);
+      console.log("Detected Stack:", JSON.stringify(result.detected));
+      if (result.signals.length > 0) {
+        console.log("Signals:");
+        result.signals.forEach((s) => console.log(`  - ${s}`));
+      }
+      console.log("\nPossibility Engine Suggestions:");
+      result.possibilities.forEach((p) => console.log(`  * ${p}`));
     }
-    console.log("\nPossibility Engine Suggestions:");
-    result.possibilities.forEach((p) => console.log(`  * ${p}`));
 
     const existingContainerFiles = [];
     if (result.existing?.hasDockerCompose) existingContainerFiles.push("docker-compose.yml");
     if (result.existing?.hasDevContainer) existingContainerFiles.push(".devcontainer/devcontainer.json");
     if (result.existing?.hasEnvExample) existingContainerFiles.push(".env.example");
-    if (existingContainerFiles.length > 0) {
+    if (existingContainerFiles.length > 0 && !args.json) {
       console.log("\nWarning: Existing container files detected:");
       existingContainerFiles.forEach((file) =>
         console.log(`  ! ${file} (will block --write unless --force is passed)`)
       );
     }
 
+    let dryRunPlan = null;
     if (args.write || args.dryRun) {
       if (result.sourceType === "github") {
         const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
@@ -298,9 +332,14 @@ export async function runCli(argv) {
           force: args.force,
           dryRun: args.dryRun,
         });
+        writtenTo = dest;
+        writtenFiles = outcome.written;
         if (outcome.dryRun) {
-          printDryRun("scan", dest, outcome.plan);
-        } else {
+          dryRunPlan = outcome.plan;
+          if (!args.json) {
+            printDryRun("scan", dest, outcome.plan);
+          }
+        } else if (!args.json) {
           console.log(`\nWrote ${outcome.written.length} container files to ${dest}`);
         }
       } else {
@@ -321,16 +360,43 @@ export async function runCli(argv) {
           force: args.force,
           dryRun: args.dryRun,
         });
+        writtenTo = result.path;
+        writtenFiles = outcome.written;
         if (outcome.dryRun) {
-          printDryRun("scan", result.path, outcome.plan);
-        } else {
+          dryRunPlan = outcome.plan;
+          if (!args.json) {
+            printDryRun("scan", result.path, outcome.plan);
+          }
+        } else if (!args.json) {
           for (const rel of outcome.written) {
             console.log(`  Wrote: ${rel}`);
           }
         }
       }
-    } else {
+    } else if (!args.json) {
       console.log("\nRun with --write to write docker-compose.yml and .devcontainer (or --dry-run to preview).");
+    }
+
+    if (args.json) {
+      console.log(
+        JSON.stringify(
+          {
+            sourceType: result.sourceType,
+            path: result.path,
+            detected: result.detected,
+            signals: result.signals,
+            possibilities: result.possibilities,
+            fileCount: Object.keys(result.generatedFiles).length,
+            files: Object.keys(result.generatedFiles),
+            written: Boolean(args.write && !args.dryRun),
+            ...(dryRunPlan ? { dryRun: true, plan: dryRunPlan } : {}),
+            writtenFiles,
+            writtenTo,
+          },
+          null,
+          2
+        )
+      );
     }
     return;
   }
@@ -352,6 +418,23 @@ export async function runCli(argv) {
       force: args.force,
       dryRun: args.dryRun,
     });
+    if (args.json) {
+      console.log(
+        JSON.stringify(
+          {
+            packId: args.pack,
+            projectName,
+            targetDir,
+            ...(outcome.dryRun ? { dryRun: true, plan: outcome.plan } : {}),
+            fileCount: outcome.written.length,
+            files: outcome.written,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
     if (outcome.dryRun) {
       printDryRun(`pack "${args.pack}"`, targetDir, outcome.plan);
       return;
@@ -365,15 +448,18 @@ export async function runCli(argv) {
   }
 
   let selection;
+  let plan = null;
   const hasStackFlags = Boolean(
     args.idea || args.preset || args.frontend || args.backend || args.db || args.ai
   );
 
   if (args.idea) {
-    const plan = planStackFromIdea(args.idea, args.name);
-    console.log("\nPlanned Stack from Idea:");
-    for (const reason of plan.rationale) {
-      console.log(`  * ${reason}`);
+    plan = planStackFromIdea(args.idea, args.name);
+    if (!args.json) {
+      console.log("\nPlanned Stack from Idea:");
+      for (const reason of plan.rationale) {
+        console.log(`  * ${reason}`);
+      }
     }
     selection = {
       projectName: plan.projectName,
@@ -405,6 +491,11 @@ export async function runCli(argv) {
       ai: args.ai || "none",
     };
   } else {
+    if (args.json) {
+      throw new Error(
+        "Interactive wizard mode does not support --json. Specify a command flag such as --doctor, --list, --scan, --pack, --idea, --preset, or stack flags."
+      );
+    }
     selection = await runInteractiveWizard(args);
   }
 
@@ -415,6 +506,31 @@ export async function runCli(argv) {
     force: args.force,
     dryRun: args.dryRun,
   });
+
+  if (args.json) {
+    console.log(
+      JSON.stringify(
+        {
+          projectName: selection.projectName,
+          targetDir,
+          preset: args.preset || null,
+          stack: {
+            frontend: selection.frontend,
+            backend: selection.backend,
+            database: selection.database,
+            ai: selection.ai,
+          },
+          ...(plan ? { rationale: plan.rationale } : {}),
+          ...(outcome.dryRun ? { dryRun: true, plan: outcome.plan } : {}),
+          fileCount: outcome.written.length,
+          files: outcome.written,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
 
   if (outcome.dryRun) {
     printDryRun(selection.projectName, targetDir, outcome.plan);
