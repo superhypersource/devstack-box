@@ -6,10 +6,12 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 import { createStudioServer } from "../src/studio.js";
 import { startMcpStdioServer } from "../src/mcp.js";
+import { scanRepository } from "../src/scanner.js";
 
 const CLI_PATH = path.resolve("bin/devstack.js");
 
@@ -300,4 +302,226 @@ test("MCP stdio server bounds stalled requests with per-request timeout and hand
   assert.equal(reply2.id, 99);
   assert.equal(reply2.error.code, -32603);
   assert.match(reply2.error.message, /simulated handler failure/i);
+});
+
+test("MCP stdio server aborts signal, kills child process, and skips fallback clone on request timeout", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-mcp-timeout-cancel-"));
+  const fakeBinDir = path.join(tmpDir, "bin");
+  await fs.mkdir(fakeBinDir, { recursive: true });
+
+  const pidFile = path.join(tmpDir, "child.pid");
+  const fakeGit = path.join(fakeBinDir, "git");
+  await fs.writeFile(
+    fakeGit,
+    `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n`,
+    { mode: 0o755 }
+  );
+
+  try {
+    // 1. Hung HTTP fetch: timeout aborts signal and does NOT trigger clone fallback
+    const inputHttp = new PassThrough();
+    const stdoutHttp = [];
+    let httpSignal = null;
+    let fallbackCloneCalled = false;
+
+    const serverHttp = startMcpStdioServer({
+      input: inputHttp,
+      output: {
+        write(chunk) {
+          stdoutHttp.push(String(chunk));
+          return true;
+        },
+      },
+      stderr: { write() { return true; } },
+      registerSignals: false,
+      requestTimeoutMs: 80,
+      handleMessage: async (_msg, { signal }) => {
+        httpSignal = signal;
+        await scanRepository("acme/hung-http", {
+          signal,
+          timeoutMs: 10_000,
+          fetchFn: (_url, init) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new Error("fetch aborted")), { once: true });
+            }),
+          cloneFn: async () => {
+            fallbackCloneCalled = true;
+          },
+        });
+        return null;
+      },
+    });
+
+    inputHttp.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: "timeout-http",
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: "acme/hung-http" } },
+      })}\n`
+    );
+    inputHttp.end();
+    await serverHttp;
+
+    const httpReply = JSON.parse(stdoutHttp.join("").trim());
+    assert.equal(httpReply.id, "timeout-http");
+    assert.equal(httpReply.error.code, -32603);
+    assert.equal(httpSignal?.aborted, true);
+    assert.equal(fallbackCloneCalled, false, "Timed-out scan must not trigger fallback clone");
+
+    // 2. Hung git clone child process: timeout aborts signal and kills the child process
+    const inputClone = new PassThrough();
+    const stdoutClone = [];
+    let clonePromise;
+
+    const serverClone = startMcpStdioServer({
+      input: inputClone,
+      output: {
+        write(chunk) {
+          stdoutClone.push(String(chunk));
+          return true;
+        },
+      },
+      stderr: { write() { return true; } },
+      registerSignals: false,
+      requestTimeoutMs: 120,
+      handleMessage: async (_msg, { signal }) => {
+        clonePromise = scanRepository("acme/hung-clone", {
+          signal,
+          fetchFn: async () => ({ status: 500 }),
+          cloneTimeoutMs: 10_000,
+          killGraceMs: 100,
+          env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}` },
+        });
+        await clonePromise;
+        return null;
+      },
+    });
+
+    inputClone.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: "timeout-clone",
+        method: "tools/call",
+        params: { name: "devstack_scan_repo", arguments: { target: "acme/hung-clone" } },
+      })}\n`
+    );
+    inputClone.end();
+    await serverClone;
+
+    const cloneReply = JSON.parse(stdoutClone.join("").trim());
+    assert.equal(cloneReply.id, "timeout-clone");
+    assert.equal(cloneReply.error.code, -32603);
+
+    // Wait for the aborted scanRepository promise to settle and verify the child process is dead
+    await assert.rejects(clonePromise, (err) => err.code === "ABORT_ERR" || /abort/i.test(err.message));
+    const childPid = Number((await fs.readFile(pidFile, "utf8")).trim());
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("MCP stdio server drains or force-aborts two in-flight requests on SIGTERM without corrupting stdout", async () => {
+  // 1. Clean drain within shutdownTimeoutMs
+  const inputDrain = new PassThrough();
+  const fakeProcess1 = new EventEmitter();
+  const stdoutDrain = [];
+  const stderrDrain = [];
+  let startedCount1 = 0;
+
+  const serverDrain = startMcpStdioServer({
+    input: inputDrain,
+    output: {
+      write(chunk) {
+        stdoutDrain.push(String(chunk));
+        return true;
+      },
+    },
+    stderr: {
+      write(chunk) {
+        stderrDrain.push(String(chunk));
+        return true;
+      },
+    },
+    processRef: fakeProcess1,
+    shutdownTimeoutMs: 500,
+    requestTimeoutMs: 5000,
+    handleMessage: async (msg) => {
+      startedCount1 += 1;
+      await new Promise((resolve) => setTimeout(resolve, msg.id === 1 ? 60 : 100));
+      return { jsonrpc: "2.0", id: msg.id, result: { drained: true } };
+    },
+  });
+
+  inputDrain.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+  inputDrain.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })}\n`);
+
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(startedCount1, 2);
+  fakeProcess1.emit("SIGTERM");
+  await serverDrain;
+
+  const drainReplies = stdoutDrain
+    .join("")
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l));
+  assert.equal(drainReplies.length, 2);
+  assert.deepEqual(
+    drainReplies.map((r) => r.id).sort((a, b) => a - b),
+    [1, 2]
+  );
+  assert.match(stderrDrain.join(""), /Received SIGTERM/);
+
+  // 2. Forced abort when two hung requests exceed shutdownTimeoutMs
+  const inputForce = new PassThrough();
+  const fakeProcess2 = new EventEmitter();
+  const stdoutForce = [];
+  const stderrForce = [];
+  const signals = [];
+
+  const serverForce = startMcpStdioServer({
+    input: inputForce,
+    output: {
+      write(chunk) {
+        stdoutForce.push(String(chunk));
+        return true;
+      },
+    },
+    stderr: {
+      write(chunk) {
+        stderrForce.push(String(chunk));
+        return true;
+      },
+    },
+    processRef: fakeProcess2,
+    shutdownTimeoutMs: 100,
+    requestTimeoutMs: 10_000,
+    handleMessage: (_msg, { signal }) => {
+      signals.push(signal);
+      return new Promise(() => {});
+    },
+  });
+
+  inputForce.write(`${JSON.stringify({ jsonrpc: "2.0", id: "hung-1", method: "ping" })}\n`);
+  inputForce.write(`${JSON.stringify({ jsonrpc: "2.0", id: "hung-2", method: "ping" })}\n`);
+
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(signals.length, 2);
+
+  const startedForce = Date.now();
+  fakeProcess2.emit("SIGTERM");
+  await serverForce;
+  const elapsedForce = Date.now() - startedForce;
+
+  assert.ok(elapsedForce < 1000, `Expected forced shutdown within shutdownTimeoutMs, took ${elapsedForce}ms`);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, true);
+  assert.match(stderrForce.join(""), /forcing teardown/i);
+  for (const line of stdoutForce.join("").split(/\r?\n/).filter((l) => l.trim().length > 0)) {
+    const parsed = JSON.parse(line);
+    assert.equal(parsed.jsonrpc, "2.0");
+  }
 });

@@ -73,3 +73,61 @@ test("defaultCloneRepo aborts stalled git clone within configured timeout", asyn
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("runBoundedCommand skips spawning when signal is already aborted", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("pre-aborted"));
+
+  const markerFile = path.join(os.tmpdir(), `devstack-no-spawn-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  await assert.rejects(
+    () =>
+      runBoundedCommand(
+        process.execPath,
+        ["-e", `require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'spawned')`],
+        { signal: controller.signal, timeoutMs: 2000 },
+      ),
+    (err) => {
+      assert.equal(err.name, "AbortError");
+      assert.equal(err.code, "ABORT_ERR");
+      assert.equal(err.killed, false);
+      return true;
+    },
+  );
+  await assert.rejects(() => fs.access(markerFile), { code: "ENOENT" });
+});
+
+test("runBoundedCommand aborts running child via escalateKill and removes abort listener on close", async () => {
+  const controller = new AbortController();
+  const started = Date.now();
+
+  const promise = runBoundedCommand(
+    process.execPath,
+    ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+    { signal: controller.signal, timeoutMs: 10_000, killGraceMs: 120 },
+  );
+
+  setTimeout(() => controller.abort(new Error("request cancelled")), 60);
+
+  await assert.rejects(
+    () => promise,
+    (err) => {
+      assert.equal(err.name, "AbortError");
+      assert.equal(err.code, "ABORT_ERR");
+      assert.equal(err.killed, true);
+      return true;
+    },
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 2000, `Expected aborted child to terminate quickly, took ${elapsed}ms`);
+
+  // Verify abort listener is cleaned up when a command finishes normally
+  const sharedController = new AbortController();
+  const { stdout } = await runBoundedCommand(
+    process.execPath,
+    ["-e", "process.stdout.write('ok')"],
+    { signal: sharedController.signal, timeoutMs: 2000 },
+  );
+  assert.equal(stdout, "ok");
+  // Aborting after close must be a clean no-op
+  assert.doesNotThrow(() => sharedController.abort());
+});

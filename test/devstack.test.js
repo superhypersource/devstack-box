@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 
 import { PRESETS, STACK_OPTIONS, findOption } from "../src/catalog.js";
@@ -23,7 +24,7 @@ import {
 import { parseGitHubRepo, resolveGitHubCloneUrl, scanRepository } from "../src/scanner.js";
 import { createStudioServer } from "../src/studio.js";
 import { generateBusinessPackFiles } from "../src/packs.js";
-import { handleMcpMessage } from "../src/mcp.js";
+import { handleMcpMessage, startMcpStdioServer } from "../src/mcp.js";
 import { FileConflictError, planFileWrites, safeWriteFiles } from "../src/safe-writer.js";
 
 const execFileAsync = promisify(execFile);
@@ -1300,7 +1301,7 @@ test("docker-compose.yml binds DB and AI ports to 127.0.0.1, requires credential
   assert.match(mongoChroma["docker-compose.yml"], /image: chromadb\/chroma:\d+\.\d+\.\d+/);
 });
 
-test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -32602 unknown tool, malformed frames, and ordered execution", async () => {
+test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -32602 unknown tool, malformed frames, and id-correlated concurrent execution", async () => {
   const scanDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-mcp-scan-"));
   try {
     await fs.writeFile(
@@ -1373,7 +1374,7 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
           arguments: { idea: "clinic app", unknownField: true },
         },
       }),
-      // Two concurrent async/sync lines sent back-to-back must execute and reply in order
+      // Two concurrent async/sync lines sent back-to-back must both reply and correlate by id
       JSON.stringify({
         jsonrpc: "2.0",
         id: 10,
@@ -1407,18 +1408,32 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
 
     assert.equal(responses.length, 11);
 
+    const byId = new Map();
+    const nullIdErrors = [];
+    for (const res of responses) {
+      if (res.id === null) {
+        nullIdErrors.push(res);
+      } else {
+        assert.equal(byId.has(res.id), false, `Duplicate response for id ${String(res.id)}`);
+        byId.set(res.id, res);
+      }
+    }
+
     // 1. initialize
-    assert.equal(responses[0].id, 1);
-    assert.equal(responses[0].result.protocolVersion, "2025-03-26");
-    assert.equal(responses[0].result.serverInfo.name, "devstack-box");
+    const initReply = byId.get(1);
+    assert.ok(initReply);
+    assert.equal(initReply.result.protocolVersion, "2025-03-26");
+    assert.equal(initReply.result.serverInfo.name, "devstack-box");
 
     // 2. ping
-    assert.equal(responses[1].id, 2);
-    assert.deepEqual(responses[1].result, {});
+    const pingReply = byId.get(2);
+    assert.ok(pingReply);
+    assert.deepEqual(pingReply.result, {});
 
     // 3. tools/list strict schemas
-    assert.equal(responses[2].id, 3);
-    const tools = responses[2].result.tools;
+    const listReply = byId.get(3);
+    assert.ok(listReply);
+    const tools = listReply.result.tools;
     for (const tool of tools) {
       assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
     }
@@ -1434,41 +1449,36 @@ test("devstack-box MCP stdio conformance: generatedFiles, strict enum schemas, -
       "coaching-box",
     ]);
 
-    // 4. malformed JSON -> -32700
-    assert.equal(responses[3].id, null);
-    assert.equal(responses[3].error.code, -32700);
-
-    // 5. null JSON -> -32600
-    assert.equal(responses[4].id, null);
-    assert.equal(responses[4].error.code, -32600);
+    // 4 & 5. malformed JSON -> -32700 and null JSON -> -32600
+    assert.equal(nullIdErrors.length, 2);
+    const nullErrorCodes = nullIdErrors.map((r) => r.error.code).sort((a, b) => a - b);
+    assert.deepEqual(nullErrorCodes, [-32700, -32600]);
 
     // 6. unknown tool -> -32602 with preserved id
-    assert.equal(responses[5].id, "unknown-tool");
-    assert.equal(responses[5].error.code, -32602);
+    assert.equal(byId.get("unknown-tool").error.code, -32602);
 
     // 7. invalid enum in devstack_generate_stack -> -32602
-    assert.equal(responses[6].id, "bad-enum-stack");
-    assert.equal(responses[6].error.code, -32602);
+    assert.equal(byId.get("bad-enum-stack").error.code, -32602);
 
     // 8. invalid enum in devstack_generate_pack -> -32602
-    assert.equal(responses[7].id, "bad-enum-pack");
-    assert.equal(responses[7].error.code, -32602);
+    assert.equal(byId.get("bad-enum-pack").error.code, -32602);
 
     // 9. additionalProperties violation -> -32602
-    assert.equal(responses[8].id, "extra-prop");
-    assert.equal(responses[8].error.code, -32602);
+    assert.equal(byId.get("extra-prop").error.code, -32602);
 
-    // 10. devstack_scan_repo returns generatedFiles and executes BEFORE request 11
-    assert.equal(responses[9].id, 10);
-    assert.equal(responses[9].result.isError, false);
-    const scanPayload = JSON.parse(responses[9].result.content[0].text);
+    // 10. devstack_scan_repo returns generatedFiles
+    const scanReply = byId.get(10);
+    assert.ok(scanReply);
+    assert.equal(scanReply.result.isError, false);
+    const scanPayload = JSON.parse(scanReply.result.content[0].text);
     assert.ok(scanPayload.generatedFiles && typeof scanPayload.generatedFiles === "object");
     assert.ok(scanPayload.generatedFiles["docker-compose.yml"]);
     assert.equal(scanPayload.fileCount, Object.keys(scanPayload.generatedFiles).length);
 
-    // 11. second concurrent line replies strictly after request 10
-    assert.equal(responses[10].id, 11);
-    assert.equal(responses[10].result.isError, false);
+    // 11. devstack_plan_idea replies cleanly without head-of-line blocking
+    const planReply = byId.get(11);
+    assert.ok(planReply);
+    assert.equal(planReply.result.isError, false);
   } finally {
     await fs.rm(scanDir, { recursive: true, force: true });
   }
@@ -2615,3 +2625,186 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("MCP stdio server dispatches fast requests concurrently while a 500ms devstack_scan_repo is in flight", async () => {
+  const input = new PassThrough();
+  const arrivalOrder = [];
+  const arrivalTimes = new Map();
+  const startedAt = performance.now();
+
+  const serverPromise = startMcpStdioServer({
+    input,
+    output: {
+      write(chunk) {
+        const text = String(chunk).trim();
+        if (text) {
+          const parsed = JSON.parse(text);
+          arrivalOrder.push(parsed.id);
+          arrivalTimes.set(parsed.id, performance.now() - startedAt);
+        }
+        return true;
+      },
+    },
+    stderr: { write() { return true; } },
+    registerSignals: false,
+    requestTimeoutMs: 5000,
+    handleMessage: async (msg, { signal }) => {
+      if (msg.method === "tools/call" && msg.params?.name === "devstack_scan_repo") {
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, 500);
+          signal?.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(new Error("aborted"));
+          }, { once: true });
+        });
+        return {
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ ok: true }) }], isError: false },
+        };
+      }
+      return handleMcpMessage(msg, { signal });
+    },
+  });
+
+  const frames = [
+    {
+      jsonrpc: "2.0",
+      id: "slow-scan",
+      method: "tools/call",
+      params: { name: "devstack_scan_repo", arguments: { target: "acme/slow-repo" } },
+    },
+    { jsonrpc: "2.0", id: "fast-ping", method: "ping" },
+    { jsonrpc: "2.0", id: "fast-list", method: "tools/list" },
+    {
+      jsonrpc: "2.0",
+      id: "fast-plan",
+      method: "tools/call",
+      params: { name: "devstack_plan_idea", arguments: { idea: "Simple blog" } },
+    },
+  ];
+
+  for (const frame of frames) {
+    input.write(`${JSON.stringify(frame)}\n`);
+  }
+  input.end();
+
+  await serverPromise;
+
+  assert.equal(arrivalOrder.length, 4);
+  assert.equal(arrivalOrder[3], "slow-scan", `Expected slow-scan last, got order: ${arrivalOrder.join(", ")}`);
+  for (const fastId of ["fast-ping", "fast-list", "fast-plan"]) {
+    assert.ok(
+      arrivalTimes.get(fastId) < arrivalTimes.get("slow-scan"),
+      `Expected ${fastId} (${arrivalTimes.get(fastId)}ms) to finish before slow-scan (${arrivalTimes.get("slow-scan")}ms)`
+    );
+    assert.ok(
+      arrivalTimes.get(fastId) < 100,
+      `Expected ${fastId} to finish quickly, took ${arrivalTimes.get(fastId)}ms`
+    );
+  }
+});
+
+test("MCP stdio server enforces maxConcurrentRequests bound and drains all queued frames", async () => {
+  const input = new PassThrough();
+  const replies = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+
+  const serverPromise = startMcpStdioServer({
+    input,
+    output: {
+      write(chunk) {
+        const text = String(chunk).trim();
+        if (text) replies.push(JSON.parse(text));
+        return true;
+      },
+    },
+    stderr: { write() { return true; } },
+    registerSignals: false,
+    maxConcurrentRequests: 2,
+    requestTimeoutMs: 5000,
+    handleMessage: async (msg) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return { jsonrpc: "2.0", id: msg.id, result: { ok: true } };
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  for (let i = 1; i <= 5; i += 1) {
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: i, method: "ping" })}\n`);
+  }
+  input.end();
+
+  await serverPromise;
+
+  assert.equal(peakInFlight, 2, `Expected peak concurrency of 2, observed ${peakInFlight}`);
+  assert.equal(replies.length, 5);
+  assert.deepEqual(
+    replies.map((r) => r.id).sort((a, b) => a - b),
+    [1, 2, 3, 4, 5]
+  );
+});
+
+test("scanRepository aborts in-flight GitHub fetches and skips mkdtemp/clone fallback when signal aborts", async () => {
+  const controller = new AbortController();
+  let cloneCalled = false;
+  let observedSignal = null;
+
+  const fetchFn = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      observedSignal = init?.signal;
+      if (init?.signal?.aborted) {
+        reject(init.signal.reason || new Error("aborted"));
+        return;
+      }
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(init.signal.reason || new Error("aborted")),
+        { once: true }
+      );
+    });
+
+  const scanPromise = scanRepository("acme/hung-repo", {
+    signal: controller.signal,
+    timeoutMs: 10_000,
+    fetchFn,
+    cloneFn: async () => {
+      cloneCalled = true;
+    },
+  });
+
+  setTimeout(() => controller.abort(new Error("MCP request timed out")), 40);
+
+  await assert.rejects(scanPromise, /timed out|aborted/i);
+  assert.ok(observedSignal, "Expected fetchFn to receive combined AbortSignal");
+  assert.equal(observedSignal.aborted, true);
+  assert.equal(cloneCalled, false, "Must skip clone fallback when parent signal is aborted");
+});
+
+test("scanRepository cleans up temporary devstack-gh-* directory when git clone aborts", async () => {
+  const controller = new AbortController();
+  let createdTmpDir = null;
+
+  const scanPromise = scanRepository("acme/abort-clone", {
+    signal: controller.signal,
+    cloneFn: async (_url, destDir, { signal }) => {
+      createdTmpDir = destDir;
+      await new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("clone aborted")), { once: true });
+      });
+    },
+  });
+
+  setTimeout(() => controller.abort(), 30);
+
+  await assert.rejects(scanPromise, /clone aborted/i);
+  assert.ok(createdTmpDir, "Expected temp clone directory to be created");
+  await assert.rejects(() => fs.access(createdTmpDir), { code: "ENOENT" });
+});
+
