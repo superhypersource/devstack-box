@@ -18,6 +18,7 @@
       content="One-command Docker, DevContainer, Ollama AI, and Business-in-a-Box stacks by superhypersource."
     />
     <meta property="og:url" content="https://superhypersource.github.io/devstack-box/" />
+    <meta name="devstack-analytics-endpoint" content="" />
     <script src="https://cdn.tailwindcss.com"></script>
   </head>
   <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
@@ -27,52 +28,110 @@
           <span class="text-xs font-mono uppercase tracking-wider text-sky-400">superhypersource</span>
           <h1 class="text-2xl font-bold tracking-tight text-white">devstack-box</h1>
         </div>
-        <div class="flex flex-wrap gap-3 text-sm">
+        <nav aria-label="Related links" class="flex flex-wrap gap-3 text-sm">
           <a
             href="https://github.com/superhypersource/devstack-box"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500"
+            data-outbound="github-repo"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
           >
             GitHub Repo
           </a>
           <a
             href="https://superhypersource.github.io/repostitch/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500"
+            data-outbound="repostitch"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400"
           >
             RepoStitch
           </a>
           <a
             href="https://superhypersource.github.io/super-cli/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500"
+            data-outbound="super-cli"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
           >
             Super CLI
           </a>
-        </div>
+        </nav>
       </div>
     </header>
 
-    <main class="mx-auto max-w-5xl px-6 py-10 space-y-10">
-      <section class="space-y-4">
-        <h2 class="text-3xl sm:text-4xl font-bold text-white">
-          Turn Ideas, Repos &amp; Business Packs into Ready-to-Run Containers.
-        </h2>
-        <p class="max-w-3xl text-zinc-400">
-          Zero-dependency Node.js CLI, JSON-RPC 2.0 MCP server, and local Browser Studio that generates
-          <code class="text-sky-300">docker-compose.yml</code>, <code class="text-sky-300">.devcontainer/devcontainer.json</code>,
-          and starter code for Web, Backend, Database, and Local AI stacks.
-        </p>
+    <main class="mx-auto max-w-5xl px-6 py-8 sm:py-10 space-y-8 sm:space-y-10">
+      <section class="space-y-5" aria-labelledby="hero-heading">
+        <div class="space-y-3">
+          <h2 id="hero-heading" class="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+            Turn Ideas, Repos &amp; Business Packs into Ready-to-Run Containers.
+          </h2>
+          <p class="max-w-3xl text-zinc-400">
+            Zero-dependency Node.js 20+ CLI, JSON-RPC 2.0 MCP server, and local Browser Studio that generates
+            <code class="text-sky-300">docker-compose.yml</code>, <code class="text-sky-300">.devcontainer/devcontainer.json</code>,
+            and starter code for Web, Backend, Database, and Local AI stacks.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            id="cta-launch-studio"
+            type="button"
+            class="rounded-lg bg-sky-400 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-sky-300 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+          >
+            Launch Browser Studio
+          </button>
+          <button
+            id="cta-explore-presets"
+            type="button"
+            class="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-semibold text-zinc-100 hover:border-sky-500 hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            Explore CLI Presets
+          </button>
+          <a
+            id="cta-clone-github"
+            href="https://github.com/superhypersource/devstack-box"
+            data-outbound="hero-github-clone"
+            class="rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm font-medium text-zinc-300 hover:border-zinc-600 hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            Clone on GitHub
+          </a>
+        </div>
       </section>
 
-      <section class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <section id="quickstart-explorer" class="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-4">
-          <h3 class="text-lg font-semibold text-sky-400">Interactive Preset &amp; Pack Explorer</h3>
-          <div class="flex flex-wrap gap-2" id="preset-buttons"></div>
-          <pre id="cli-preview" class="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs font-mono text-emerald-300 overflow-x-auto"></pre>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-lg font-semibold text-sky-400">Interactive Quickstart &amp; Pack Explorer</h3>
+            <span class="text-xs font-mono text-zinc-400">Requires Node 20+</span>
+          </div>
+
+          <div class="flex flex-wrap gap-2" id="preset-buttons" role="group" aria-label="Quickstart modes and packs"></div>
+
+          <div class="rounded-lg border border-zinc-800 bg-zinc-950 overflow-hidden">
+            <div class="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/60 px-3 py-2">
+              <span id="cli-label" class="text-xs font-mono text-zinc-400">Local clone &amp; run</span>
+              <div class="flex items-center gap-2">
+                <span
+                  id="copy-status"
+                  role="status"
+                  aria-live="polite"
+                  class="sr-only"
+                ></span>
+                <button
+                  id="copy-cmd-btn"
+                  type="button"
+                  aria-label="Copy active command"
+                  class="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-sky-400 hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+            <pre id="cli-preview" class="p-3 text-xs font-mono text-emerald-300 overflow-x-auto whitespace-pre"></pre>
+          </div>
+
           <p id="pack-desc" class="text-sm text-zinc-400"></p>
         </div>
 
         <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-3">
           <h3 class="text-lg font-semibold text-violet-400">Included Capabilities</h3>
           <ul class="space-y-2 text-sm text-zinc-300 list-disc pl-5">
+            <li><strong>Browser Studio (<code>--ui</code>):</strong> Launches the local visual stack builder on <code class="text-sky-300">http://127.0.0.1:4173</code>.</li>
             <li><strong>Idea Mode (<code>--idea</code>):</strong> Translates English/Hinglish app ideas into full Docker stacks.</li>
             <li><strong>Universal AI Kit (<code>universal-ai</code>):</strong> Tailwind Chat UI + FastAPI + Ollama Local LLM.</li>
             <li><strong>Business-in-a-Box Packs:</strong> White-label <code>clinic-box</code>, <code>dukaan-box</code>, and <code>coaching-box</code>.</li>
@@ -84,47 +143,236 @@
     </main>
 
     <script>
+      const CLONE_SETUP = "git clone https://github.com/superhypersource/devstack-box.git && cd devstack-box";
+
       const ITEMS = [
         {
+          id: "browser-studio",
+          label: "Browser Studio (--ui)",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --ui`,
+          desc: "Launches the local Browser Studio UI on http://127.0.0.1:4173 to visually configure, preview, and write stacks.",
+        },
+        {
           id: "universal-ai",
-          cmd: "npx devstack-box --preset universal-ai --name my-local-ai",
+          label: "universal-ai",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --preset universal-ai --name my-local-ai`,
           desc: "Wired Tailwind Chat UI + FastAPI /api/chat + Ollama offline LLM container.",
         },
         {
           id: "clinic-box",
-          cmd: 'npx devstack-box --pack clinic-box --brand "CarePlus Clinic" --name careplus',
+          label: "clinic-box",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --pack clinic-box --brand "CarePlus Clinic" --name careplus`,
           desc: "Patient appointment portal + FastAPI + PostgreSQL + Local AI receptionist.",
         },
         {
           id: "dukaan-box",
-          cmd: 'npx devstack-box --pack dukaan-box --brand "Apna Dukaan" --name apna-dukaan',
+          label: "dukaan-box",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --pack dukaan-box --brand "Apna Dukaan" --name apna-dukaan`,
           desc: "Retail inventory, billing & low-stock alerts with Express + PostgreSQL.",
         },
         {
+          id: "coaching-box",
+          label: "coaching-box",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --pack coaching-box --brand "Apex Coaching" --name apex-coaching`,
+          desc: "Student portal + Doubt Solver AI + FastAPI + PostgreSQL for coaching institutes.",
+        },
+        {
           id: "idea-mode",
-          cmd: 'npx devstack-box --idea "Offline Hindi farm advisor AI" --name kisan-ai',
-          desc: "Automatic stack planner from natural-language requirements.",
+          label: "idea-mode",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --idea "Offline Hindi farm advisor AI" --name kisan-ai`,
+          desc: "Automatic stack planner from natural-language English or Hinglish requirements.",
+        },
+        {
+          id: "repo-scan",
+          label: "repo-scan",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --scan superhypersource/repostitch --write`,
+          desc: "Detects stacks from local folders or GitHub repos and writes Docker + DevContainer configs.",
+        },
+        {
+          id: "mcp-server",
+          label: "mcp-server",
+          cmd: `${CLONE_SETUP}\nnode ./bin/devstack.js --mcp`,
+          desc: "Starts the zero-dependency JSON-RPC 2.0 MCP stdio server exposing devstack_* tools for AI agents.",
         },
       ];
+
+      function getAnalyticsEndpoint() {
+        if (typeof window.DEVSTACK_ANALYTICS_ENDPOINT === "string" && window.DEVSTACK_ANALYTICS_ENDPOINT.trim()) {
+          return window.DEVSTACK_ANALYTICS_ENDPOINT.trim();
+        }
+        const meta = document.querySelector('meta[name="devstack-analytics-endpoint"]');
+        return meta && meta.content ? meta.content.trim() : "";
+      }
+
+      function trackEvent(eventName, properties = {}) {
+        try {
+          const payload = {
+            event: String(eventName),
+            page: "landing",
+            ts: new Date().toISOString(),
+            ...properties,
+          };
+
+          if (!Array.isArray(window.__devstackTelemetry)) {
+            window.__devstackTelemetry = [];
+          }
+          window.__devstackTelemetry.push(payload);
+          if (window.__devstackTelemetry.length > 50) {
+            window.__devstackTelemetry.shift();
+          }
+
+          window.dispatchEvent(new CustomEvent("devstack:telemetry", { detail: payload }));
+
+          if (typeof window.DEVSTACK_ANALYTICS_HOOK === "function") {
+            window.DEVSTACK_ANALYTICS_HOOK(payload);
+          }
+
+          const endpoint = getAnalyticsEndpoint();
+          if (endpoint) {
+            const body = JSON.stringify(payload);
+            if (typeof navigator.sendBeacon === "function") {
+              const blob = new Blob([body], { type: "application/json" });
+              navigator.sendBeacon(endpoint, blob);
+            } else if (typeof fetch === "function") {
+              fetch(endpoint, {
+                method: "POST",
+                keepalive: true,
+                headers: { "Content-Type": "application/json" },
+                body,
+              }).catch(() => {});
+            }
+          }
+        } catch {
+          // Fail silently when analytics endpoints or hooks are unavailable or blocked.
+        }
+      }
+
       const container = document.getElementById("preset-buttons");
-      function selectItem(item) {
-        document.getElementById("cli-preview").textContent = item.cmd;
-        document.getElementById("pack-desc").textContent = item.desc;
+      const previewEl = document.getElementById("cli-preview");
+      const descEl = document.getElementById("pack-desc");
+      const labelEl = document.getElementById("cli-label");
+      const copyBtn = document.getElementById("copy-cmd-btn");
+      const copyStatusEl = document.getElementById("copy-status");
+      const explorerSection = document.getElementById("quickstart-explorer");
+
+      let activeItem = ITEMS[0];
+      let copyResetTimer = null;
+
+      const COPY_BTN_BASE =
+        "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ";
+      const COPY_BTN_IDLE = COPY_BTN_BASE + "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400 hover:text-white";
+      const COPY_BTN_COPIED = COPY_BTN_BASE + "border-emerald-400 bg-emerald-500/20 text-emerald-300";
+
+      function setCopyFeedback(visualLabel, srMessage, isSuccess = true) {
+        if (copyResetTimer) {
+          clearTimeout(copyResetTimer);
+        }
+        copyBtn.textContent = visualLabel;
+        copyBtn.className = isSuccess ? COPY_BTN_COPIED : COPY_BTN_IDLE;
+        copyStatusEl.textContent = srMessage;
+        copyResetTimer = setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.className = COPY_BTN_IDLE;
+          copyStatusEl.textContent = "";
+          copyResetTimer = null;
+        }, 2000);
+      }
+
+      async function copyCommandText(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          try {
+            await navigator.clipboard.writeText(text);
+            return "clipboard";
+          } catch {
+            // Fall through to execCommand fallback when Clipboard API is blocked.
+          }
+        }
+
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        textarea.style.pointerEvents = "none";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        let copied = false;
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        }
+        document.body.removeChild(textarea);
+        return copied ? "execCommand" : null;
+      }
+
+      function selectItem(item, { emitTelemetry = false, source = "explorer" } = {}) {
+        activeItem = item;
+        previewEl.textContent = item.cmd;
+        descEl.textContent = item.desc;
+        labelEl.textContent = item.label;
         container.querySelectorAll("button").forEach((b) => {
+          const isActive = b.dataset.id === item.id;
+          b.setAttribute("aria-pressed", String(isActive));
           b.className =
-            "rounded-lg px-3 py-1.5 text-xs font-mono border " +
-            (b.dataset.id === item.id
+            "rounded-lg px-3 py-1.5 text-xs font-mono border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 " +
+            (isActive
               ? "border-sky-400 bg-sky-500/20 text-sky-300"
               : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-500");
         });
+        if (emitTelemetry) {
+          trackEvent("preset_select", { preset_id: item.id, source });
+        }
       }
+
       ITEMS.forEach((item) => {
         const btn = document.createElement("button");
-        btn.textContent = item.id;
+        btn.type = "button";
+        btn.textContent = item.label;
         btn.dataset.id = item.id;
-        btn.onclick = () => selectItem(item);
+        btn.onclick = () => selectItem(item, { emitTelemetry: true, source: "explorer" });
         container.appendChild(btn);
       });
+
+      copyBtn.addEventListener("click", async () => {
+        const method = await copyCommandText(activeItem.cmd);
+        if (method) {
+          setCopyFeedback("Copied", "Command copied to clipboard", true);
+          trackEvent("command_copy", { preset_id: activeItem.id, method });
+        } else {
+          setCopyFeedback("Copy failed", "Copy failed — select manually", false);
+        }
+      });
+
+      document.getElementById("cta-launch-studio").addEventListener("click", () => {
+        const studioItem = ITEMS.find((item) => item.id === "browser-studio") || ITEMS[0];
+        selectItem(studioItem, { emitTelemetry: false, source: "hero-cta" });
+        trackEvent("cta_click", { cta_id: "launch-browser-studio", preset_id: studioItem.id });
+        explorerSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        copyBtn.focus({ preventScroll: true });
+      });
+
+      document.getElementById("cta-explore-presets").addEventListener("click", () => {
+        const presetItem = ITEMS.find((item) => item.id === "universal-ai") || ITEMS[0];
+        selectItem(presetItem, { emitTelemetry: false, source: "hero-cta" });
+        trackEvent("cta_click", { cta_id: "explore-cli-presets", preset_id: presetItem.id });
+        explorerSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+
+      document.getElementById("cta-clone-github").addEventListener("click", () => {
+        trackEvent("cta_click", { cta_id: "clone-on-github" });
+      });
+
+      document.querySelectorAll("a[data-outbound]").forEach((link) => {
+        link.addEventListener("click", () => {
+          trackEvent("outbound_click", {
+            target: link.dataset.outbound,
+            href: link.getAttribute("href"),
+          });
+        });
+      });
+
       selectItem(ITEMS[0]);
     </script>
   </body>
