@@ -1505,6 +1505,26 @@ test("Browser Studio UI includes active highlight, truncation, copy button, load
   assert.match(html, /Writing\.\.\./);
 });
 
+test("Browser Studio UI exposes accessible tablist roles, associated form labels, and polite status live region", async () => {
+  const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+
+  // Primary mode tablist & tab buttons
+  assert.match(html, /<div[^>]*role="tablist"[^>]*aria-label="Studio modes"/);
+  assert.match(html, /<button[^>]*id="tab-idea"[^>]*type="button"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="panel-idea"/);
+  assert.match(html, /<button[^>]*id="tab-custom"[^>]*type="button"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="panel-custom"/);
+  assert.match(html, /<button[^>]*id="tab-scan"[^>]*type="button"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="panel-scan"/);
+  assert.match(html, /activatePrimaryTab/);
+  assert.match(html, /ArrowRight/);
+  assert.match(html, /ArrowLeft/);
+
+  // Explicit label associations for #idea-input and #scan-path
+  assert.match(html, /<label[^>]*for="idea-input"/);
+  assert.match(html, /<label[^>]*for="scan-path"/);
+
+  // Polite status live region on #status-msg
+  assert.match(html, /<p[^>]*id="status-msg"[^>]*role="status"[^>]*aria-live="polite"/);
+});
+
 test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS without hardcoded images", async () => {
   const generatorsSource = await fs.readFile(path.resolve("src/generators.js"), "utf8");
   for (const hardcodedImage of [
