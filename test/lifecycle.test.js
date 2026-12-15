@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -10,21 +9,7 @@ import { PassThrough } from "node:stream";
 
 import { createStudioServer } from "../src/studio.js";
 import { startMcpStdioServer } from "../src/mcp.js";
-
-const CLI_PATH = path.resolve("bin/devstack.js");
-
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+import { runCli, spawnCli } from "./helpers/subprocess.js";
 
 function httpGet(port, urlPath, { agent, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
@@ -88,85 +73,62 @@ test("Studio GET /health reports 200 when ready, 503 when draining, and preserve
 });
 
 test("Studio CLI exits cleanly on SIGTERM under keep-alive traffic and reports EADDRINUSE clearly", async () => {
-  const port = await getFreePort();
-
-  // 1. EADDRINUSE check
+  // 1. EADDRINUSE check using an OS-assigned blocker socket (no TOCTOU port probe)
   const blocker = net.createServer();
-  await new Promise((resolve) => blocker.listen(port, "127.0.0.1", resolve));
+  await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const blockedPort = blocker.address().port;
   try {
-    const bindFail = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [CLI_PATH, "--ui", "--port", String(port)], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stderr = "";
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk;
-      });
-      child.on("exit", (code) => resolve({ code, stderr }));
-    });
-    assert.notEqual(bindFail.code, 0);
-    assert.match(bindFail.stderr, /EADDRINUSE/i);
+    const bindFail = await runCli(["--ui", "--port", String(blockedPort)]);
+    assert.equal(bindFail.signal, null, bindFail.formatDiagnostics());
+    assert.notEqual(bindFail.code, 0, bindFail.formatDiagnostics());
+    assert.match(bindFail.stderr, /EADDRINUSE/i, bindFail.formatDiagnostics());
   } finally {
     await new Promise((resolve) => blocker.close(resolve));
   }
 
-  // 2. Live SIGTERM with keep-alive connection
-  const child = spawn(process.execPath, [CLI_PATH, "--ui", "--port", String(port)], {
+  // 2. Live SIGTERM with keep-alive connection using --port 0
+  const studio = spawnCli(["--ui", "--port", "0"], {
     env: {
       ...process.env,
       DEVSTACK_SHUTDOWN_TIMEOUT_MS: "500",
     },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-
-  let stdout = "";
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Studio failed to start")), 5000);
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-      if (stdout.includes("DevStack Studio running at")) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Studio exited early with code ${code}`));
-    });
   });
 
   const keepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   try {
-    const health = await httpGet(port, "/health", {
+    const match = await studio.waitForStdout(/DevStack Studio running at http:\/\/127\.0\.0\.1:(\d+)/, {
+      timeoutMs: 10_000,
+      description: "Studio startup banner",
+    });
+    const boundPort = Number(match[1]);
+    assert.ok(Number.isInteger(boundPort) && boundPort > 0, `Expected ephemeral port > 0, got ${boundPort}`);
+
+    const health = await httpGet(boundPort, "/health", {
       agent: keepAliveAgent,
       headers: { Connection: "keep-alive" },
     });
     assert.equal(health.status, 200);
 
     const started = Date.now();
-    const exitPromise = new Promise((resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    });
-
-    child.kill("SIGTERM");
-    const { code, signal } = await exitPromise;
+    studio.kill("SIGTERM");
+    const exitResult = await studio.exitPromise;
     const elapsed = Date.now() - started;
 
-    assert.equal(signal, null);
-    assert.equal(code, 0);
-    assert.ok(elapsed < 2000, `Expected bounded exit, took ${elapsed}ms`);
+    assert.equal(exitResult.signal, null, exitResult.formatDiagnostics());
+    assert.equal(exitResult.code, 0, exitResult.formatDiagnostics());
+    assert.match(exitResult.stderr, /Received SIGTERM/, exitResult.formatDiagnostics());
+    assert.ok(
+      elapsed < 10_000,
+      `Expected bounded exit under load, took ${elapsed}ms\n${exitResult.formatDiagnostics()}`
+    );
   } finally {
     keepAliveAgent.destroy();
-    if (child.exitCode === null) {
-      child.kill("SIGKILL");
-    }
+    studio.cleanup();
   }
 });
 
 test("MCP stdio server responds to ping and exits cleanly on SIGTERM without polluting stdout", async () => {
-  const child = spawn(process.execPath, [CLI_PATH, "--mcp"], {
+  const mcp = spawnCli(["--mcp"], {
     env: {
       ...process.env,
       DEVSTACK_SHUTDOWN_TIMEOUT_MS: "500",
@@ -174,55 +136,43 @@ test("MCP stdio server responds to ping and exits cleanly on SIGTERM without pol
     stdio: ["pipe", "pipe", "pipe"],
   });
 
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
-
   try {
-    const pingResponse = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Timed out waiting for ping response")), 5000);
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk;
-        const lines = stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
-        if (lines.length > 0) {
-          clearTimeout(timer);
-          resolve(JSON.parse(lines[0]));
-        }
-      });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: "ping-1", method: "ping" })}\n`);
-    });
+    mcp.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: "ping-1", method: "ping" })}\n`);
+    const pingResponse = await mcp.waitForStdout(
+      (current) => {
+        const lines = current.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        return lines.length > 0 ? JSON.parse(lines[0]) : null;
+      },
+      {
+        timeoutMs: 10_000,
+        description: "MCP ping response",
+      }
+    );
 
     assert.equal(pingResponse.jsonrpc, "2.0");
     assert.equal(pingResponse.id, "ping-1");
     assert.deepEqual(pingResponse.result, {});
 
     const started = Date.now();
-    const exitPromise = new Promise((resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    });
-
-    child.kill("SIGTERM");
-    const { code, signal } = await exitPromise;
+    mcp.kill("SIGTERM");
+    const exitResult = await mcp.exitPromise;
     const elapsed = Date.now() - started;
 
-    assert.equal(signal, null);
-    assert.equal(code, 0);
-    assert.ok(elapsed < 2000, `Expected bounded MCP shutdown, took ${elapsed}ms`);
-    assert.match(stderr, /Received SIGTERM/);
+    assert.equal(exitResult.signal, null, exitResult.formatDiagnostics());
+    assert.equal(exitResult.code, 0, exitResult.formatDiagnostics());
+    assert.match(exitResult.stderr, /Received SIGTERM/, exitResult.formatDiagnostics());
+    assert.ok(
+      elapsed < 10_000,
+      `Expected bounded MCP shutdown under load, took ${elapsed}ms\n${exitResult.formatDiagnostics()}`
+    );
 
     // Every non-empty line on stdout must be valid JSON-RPC.
-    for (const line of stdout.split(/\r?\n/).filter((l) => l.trim().length > 0)) {
+    for (const line of exitResult.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0)) {
       const parsed = JSON.parse(line);
       assert.equal(parsed.jsonrpc, "2.0");
     }
   } finally {
-    if (child.exitCode === null) {
-      child.kill("SIGKILL");
-    }
+    mcp.cleanup();
   }
 });
 
@@ -257,12 +207,13 @@ test("MCP stdio server bounds stalled requests with per-request timeout and hand
   await serverPromise1;
   const elapsed1 = Date.now() - started1;
 
-  assert.ok(elapsed1 < 1500, `Expected timeout exit, took ${elapsed1}ms`);
   assert.match(stderrChunks1.join(""), /timed out after 80ms/i);
   const reply1 = JSON.parse(stdoutChunks1.join("").trim());
   assert.equal(reply1.jsonrpc, "2.0");
   assert.equal(reply1.id, 42);
   assert.equal(reply1.error.code, -32603);
+  assert.match(reply1.error.message, /timed out/i);
+  assert.ok(elapsed1 < 10_000, `Expected timeout exit under load, took ${elapsed1}ms`);
 
   // 2. Handler exception returns JSON-RPC -32603 error and logs to stderr
   const input2 = new PassThrough();

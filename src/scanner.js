@@ -384,7 +384,8 @@ export async function scanRepository(targetPath, options = {}) {
       }
     }
 
-    const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
+    const mkdtempFn = options.mkdtempFn || fs.mkdtemp;
+    const tmpCloneDir = await mkdtempFn(path.join(os.tmpdir(), "devstack-gh-"));
     const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
     try {
       await cloneFn(cloneUrl, tmpCloneDir);

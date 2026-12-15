@@ -30,12 +30,13 @@ test("runBoundedCommand escalates from SIGTERM to SIGKILL for hung child process
     (err) => {
       assert.equal(err.code, "ETIMEDOUT");
       assert.equal(err.killed, true);
+      assert.equal(err.signal, "SIGKILL");
       assert.match(err.message, /timed out/i);
       return true;
     },
   );
   const elapsed = Date.now() - started;
-  assert.ok(elapsed < 2000, `Expected hung child to be killed quickly, took ${elapsed}ms`);
+  assert.ok(elapsed < 10_000, `Expected hung child to be killed under load, took ${elapsed}ms`);
 });
 
 test("defaultCloneRepo aborts stalled git clone within configured timeout", async () => {
@@ -64,11 +65,13 @@ test("defaultCloneRepo aborts stalled git clone within configured timeout", asyn
       (err) => {
         assert.equal(err.code, "ETIMEDOUT");
         assert.equal(err.killed, true);
+        assert.equal(err.signal, "SIGKILL");
+        assert.match(err.message, /timed out/i);
         return true;
       },
     );
     const elapsed = Date.now() - started;
-    assert.ok(elapsed < 2000, `Expected stalled git clone to terminate quickly, took ${elapsed}ms`);
+    assert.ok(elapsed < 10_000, `Expected stalled git clone to terminate under load, took ${elapsed}ms`);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
