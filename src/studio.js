@@ -8,7 +8,7 @@ import { generateStackFiles } from "./generators.js";
 import { createHttpLifecycle, formatServerBindError } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
-import { runPreflightChecks } from "./preflight.js";
+import { checkDockerCompose, checkDockerDaemon, runPreflightChecks } from "./preflight.js";
 import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
 import { scanRepository } from "./scanner.js";
 
@@ -17,6 +17,7 @@ const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
+const PREFLIGHT_CACHE_TTL_MS = 15_000;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 
 class HttpError extends Error {
@@ -319,7 +320,62 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
-  const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+  const customPreflightFn = typeof options.preflightFn === "function" ? options.preflightFn : null;
+  const preflightCacheTtlMs =
+    Number.isFinite(options.preflightCacheTtlMs) && options.preflightCacheTtlMs >= 0
+      ? options.preflightCacheTtlMs
+      : PREFLIGHT_CACHE_TTL_MS;
+  const nowFn = typeof options.nowFn === "function" ? options.nowFn : Date.now;
+  let dockerEnvCache = null;
+  let dockerEnvInFlight = null;
+  let dockerEnvGeneration = 0;
+
+  function getDockerEnvChecks({ refresh = false } = {}) {
+    if (!refresh) {
+      if (dockerEnvCache && nowFn() < dockerEnvCache.expiresAt) {
+        return Promise.resolve(dockerEnvCache.value);
+      }
+      if (dockerEnvInFlight) {
+        return dockerEnvInFlight;
+      }
+    }
+
+    const generation = ++dockerEnvGeneration;
+    const probePromise = Promise.all([
+      checkDockerDaemon({ execFn: options.preflightExecFn }),
+      checkDockerCompose({ execFn: options.preflightExecFn }),
+    ]).then((value) => {
+      if (generation === dockerEnvGeneration) {
+        dockerEnvCache = {
+          value,
+          expiresAt: nowFn() + preflightCacheTtlMs,
+        };
+      }
+      return value;
+    });
+
+    const trackedPromise = probePromise.finally(() => {
+      if (dockerEnvInFlight === trackedPromise) {
+        dockerEnvInFlight = null;
+      }
+    });
+    dockerEnvInFlight = trackedPromise;
+    return trackedPromise;
+  }
+
+  async function runStudioPreflight(input, { refresh = false } = {}) {
+    if (customPreflightFn) {
+      return customPreflightFn(input, { refresh });
+    }
+    const [dockerCheck, composeCheck] = await getDockerEnvChecks({ refresh });
+    return runPreflightChecks({
+      ...input,
+      checkPortFn: options.preflightCheckPortFn,
+      checkDockerDaemonFn: async () => dockerCheck,
+      checkDockerComposeFn: async () => composeCheck,
+    });
+  }
+
   const isDraining = typeof options.isDraining === "function" ? options.isDraining : () => false;
 
   const server = http.createServer(async (req, res) => {
@@ -373,7 +429,9 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
 
       if (req.method === "GET" && url.pathname === "/api/preflight") {
         const input = buildPreflightInputFromQuery(url.searchParams);
-        const report = await preflightFn(input);
+        const refreshParam = url.searchParams.get("refresh");
+        const refresh = refreshParam === "1" || refreshParam === "true";
+        const report = await runStudioPreflight(input, { refresh });
         sendJson(res, 200, report);
         return;
       }
@@ -382,7 +440,8 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
         const input = buildPreflightInputFromBody(body);
-        const report = await preflightFn(input);
+        const refresh = body.refresh === true;
+        const report = await runStudioPreflight(input, { refresh });
         sendJson(res, 200, report);
         return;
       }
