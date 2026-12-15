@@ -9,7 +9,9 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
-    "test": "node --test"
+    "test": "node --test",
+    "test:watch": "node --test --watch",
+    "test:coverage": "node --test --experimental-test-coverage"
   },
   "engines": {
     "node": ">=20.0.0"
