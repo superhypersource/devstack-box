@@ -14,7 +14,9 @@ import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const TOKENS_CSS_PATH = path.join(__dirname, "..", "design", "tokens.css");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
+const TOKENS_CSS_PLACEHOLDER = "__DEVSTACK_TOKENS_CSS__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9_-]+$/;
@@ -344,8 +346,13 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       }
 
       if (req.method === "GET" && url.pathname === "/") {
-        const htmlTemplate = await fs.readFile(UI_HTML_PATH, "utf8");
-        const html = htmlTemplate.replace(CSRF_TOKEN_PLACEHOLDER, csrfToken);
+        const [htmlTemplate, tokensCss] = await Promise.all([
+          fs.readFile(UI_HTML_PATH, "utf8"),
+          fs.readFile(TOKENS_CSS_PATH, "utf8"),
+        ]);
+        const html = htmlTemplate
+          .replace(CSRF_TOKEN_PLACEHOLDER, csrfToken)
+          .replace(TOKENS_CSS_PLACEHOLDER, tokensCss);
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
