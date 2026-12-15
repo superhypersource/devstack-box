@@ -96,8 +96,11 @@ def create_appointment(item: AppointmentIn):
           <div class="card shadow-sm p-4">
             <h2 class="h5 mb-3">Book Appointment</h2>
             <form id="appt-form" class="vstack gap-2">
+              <label for="p-name" class="form-label small mb-0">Patient Name</label>
               <input id="p-name" class="form-control" placeholder="Patient Name" required />
+              <label for="p-phone" class="form-label small mb-0">Phone / WhatsApp</label>
               <input id="p-phone" class="form-control" placeholder="Phone / WhatsApp" required />
+              <label for="p-date" class="form-label small mb-0">Visit Date</label>
               <input id="p-date" type="date" class="form-control" required />
               <button class="btn btn-primary">Confirm Booking</button>
             </form>
@@ -108,6 +111,7 @@ def create_appointment(item: AppointmentIn):
           <div class="card shadow-sm p-4">
             <h2 class="h5 mb-3">AI Clinic Receptionist (Offline)</h2>
             <form id="ai-form" class="d-flex gap-2">
+              <label for="ai-q" class="visually-hidden">Ask the AI clinic receptionist</label>
               <input id="ai-q" class="form-control" placeholder="OPD timings, doctor info..." required />
               <button class="btn btn-dark">Ask</button>
             </form>
@@ -375,6 +379,7 @@ CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (su
         </div>
       </div>
       <form id="doubt-form" class="flex gap-2">
+        <label for="doubt-input" class="sr-only">Ask any Maths, Science, or Coding doubt</label>
         <input id="doubt-input" class="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm" placeholder="Ask any Maths, Science, or Coding doubt..." required />
         <button class="rounded-lg bg-violet-500 px-4 py-2 text-sm font-semibold text-white">Solve</button>
       </form>
