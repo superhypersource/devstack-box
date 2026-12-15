@@ -273,6 +273,9 @@
       let catalogData = null;
       let isBusy = false;
       let copyResetTimer = null;
+      let preflightController = null;
+      let preflightRequestId = 0;
+      let preflightDebounceTimer = null;
       let builderMode = "custom"; // "custom" | "pack"
       let activeSource = {
         type: "custom", // "custom" | "pack" | "idea" | "scan"
@@ -281,6 +284,7 @@
       };
 
       const ACTION_BUTTON_IDS = ["plan-btn", "generate-btn", "write-btn", "scan-btn"];
+      const PREFLIGHT_DEBOUNCE_MS = 150;
 
       const SOURCE_LABELS = {
         custom: "Custom Stack",
@@ -581,7 +585,12 @@
       const csrfToken =
         document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
 
-      async function postJson(url, body) {
+      async function postJson(url, body, { signal } = {}) {
+        const timeoutSignal = AbortSignal.timeout(30_000);
+        const combinedSignal =
+          signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([signal, timeoutSignal])
+            : signal || timeoutSignal;
         const res = await fetch(url, {
           method: "POST",
           headers: {
@@ -589,7 +598,7 @@
             "X-DevStack-CSRF": csrfToken,
           },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(30_000),
+          signal: combinedSignal,
         });
         const data = await res.json();
         if (!res.ok) {
@@ -689,23 +698,56 @@
         }
       }
 
-      async function runPreflight() {
+      function schedulePreflight(delayMs = PREFLIGHT_DEBOUNCE_MS) {
+        if (preflightDebounceTimer) {
+          clearTimeout(preflightDebounceTimer);
+        }
+        preflightDebounceTimer = setTimeout(() => {
+          preflightDebounceTimer = null;
+          void runPreflight();
+        }, delayMs);
+      }
+
+      async function runPreflight({ refresh = false } = {}) {
+        if (preflightDebounceTimer) {
+          clearTimeout(preflightDebounceTimer);
+          preflightDebounceTimer = null;
+        }
+        const requestId = ++preflightRequestId;
+        if (preflightController) {
+          preflightController.abort();
+        }
+        const controller = new AbortController();
+        preflightController = controller;
+
         const summaryEl = document.getElementById("preflight-summary");
         summaryEl.textContent = "Checking Docker, Compose, and host ports...";
         summaryEl.className = "text-[11px] text-slate-400";
         try {
           const effectiveStack = getEffectiveStack();
-          const report = await postJson("/api/preflight", {
+          const payload = {
             frontend: effectiveStack.frontend,
             backend: effectiveStack.backend,
             database: effectiveStack.database,
             ai: effectiveStack.ai,
             ports: collectPortOverrides(),
-          });
+          };
+          if (refresh) {
+            payload.refresh = true;
+          }
+          const report = await postJson("/api/preflight", payload, { signal: controller.signal });
+          if (requestId !== preflightRequestId) return;
           renderPreflight(report);
         } catch (err) {
+          if (err?.name === "AbortError" || controller.signal.aborted || requestId !== preflightRequestId) {
+            return;
+          }
           summaryEl.textContent = "Preflight error: " + err.message;
           summaryEl.className = "text-[11px] text-rose-400";
+        } finally {
+          if (preflightController === controller) {
+            preflightController = null;
+          }
         }
       }
 
@@ -797,7 +839,7 @@
         document.getElementById(id).addEventListener("change", () => {
           document.getElementById("preset-select").value = "";
           clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
-          runPreflight();
+          schedulePreflight();
         });
       });
 
@@ -854,7 +896,7 @@
           renderFiles(data.files);
           updateActiveBundleBar();
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
-          await runPreflight();
+          void runPreflight();
         } catch (err) {
           if (writeToDisk && !force && err.status === 409) {
             showConflictBar(err.data?.conflicts || [], err.message);
@@ -895,7 +937,9 @@
         setStatus("Write cancelled — existing files were not modified.", true);
       });
       document.getElementById("project-name").addEventListener("input", hideConflictBar);
-      document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
+      document.getElementById("preflight-btn").addEventListener("click", () => {
+        void runPreflight({ refresh: true });
+      });
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
         const planBtn = document.getElementById("plan-btn");
@@ -939,7 +983,7 @@
               <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
             `;
             setStatus("Repository scanned & container bundle generated");
-            await runPreflight();
+            void runPreflight();
           } catch (err) {
             setStatus(err.message, true);
           }
