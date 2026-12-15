@@ -104,9 +104,11 @@ EXPOSE 80
     return {
       "frontend/Dockerfile": `FROM node:22-alpine
 WORKDIR /app
-COPY package.json ./
+RUN chown node:node /app
+USER node
+COPY --chown=node:node package.json ./
 RUN npm install
-COPY . .
+COPY --chown=node:node . .
 EXPOSE 5173
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
 `,
@@ -142,9 +144,11 @@ ${bodyHtml}
   nextjs: (projectName) => ({
     "frontend/Dockerfile": `FROM node:22-alpine
 WORKDIR /app
-COPY package.json ./
+RUN chown node:node /app
+USER node
+COPY --chown=node:node package.json ./
 RUN npm install
-COPY . .
+COPY --chown=node:node . .
 EXPOSE 3000
 CMD ["npm", "run", "dev", "--", "-H", "0.0.0.0"]
 `,
@@ -279,9 +283,11 @@ export const BACKEND_TEMPLATES = {
   express: (projectName) => ({
     "backend/Dockerfile": `FROM node:22-alpine
 WORKDIR /app
-COPY package.json ./
+RUN chown node:node /app
+USER node
+COPY --chown=node:node package.json ./
 RUN npm install
-COPY . .
+COPY --chown=node:node . .
 EXPOSE 5000
 CMD ["npm", "start"]
 `,
@@ -348,10 +354,13 @@ def health():
 
     return {
       "backend/Dockerfile": `FROM python:3.12-slim
+RUN groupadd --gid 1000 appuser && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash appuser
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
+COPY --chown=appuser:appuser . .
+RUN chown appuser:appuser /app
+USER appuser
 EXPOSE 8000
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 `,
@@ -362,11 +371,13 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   gin: (projectName) => ({
     "backend/Dockerfile": `FROM golang:1.23-alpine
+RUN addgroup -g 1000 appuser && adduser -D -u 1000 -G appuser -h /home/appuser -s /bin/sh appuser
 WORKDIR /app
 COPY go.mod ./
 RUN go mod download || true
 COPY . .
-RUN go build -o /usr/local/bin/server .
+RUN go build -o /usr/local/bin/server . && chown -R appuser:appuser /app /go
+USER appuser
 EXPOSE 8080
 CMD ["/usr/local/bin/server"]
 `,
@@ -401,10 +412,13 @@ func main() {
 export const AI_TEMPLATES = {
   "langchain-api": (projectName) => ({
     "ai-service/Dockerfile": `FROM python:3.12-slim
+RUN groupadd --gid 1000 appuser && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash appuser
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
+COPY --chown=appuser:appuser . .
+RUN chown appuser:appuser /app
+USER appuser
 EXPOSE 8100
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]
 `,

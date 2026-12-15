@@ -2615,3 +2615,218 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("DevContainer emits Compose override with /workspace mount, lifecycle hooks, and matching non-root remoteUser across stacks", async () => {
+  // 1. Editable app stacks (backend, non-bootstrap frontend, langchain ai-service)
+  const editableCases = [
+    {
+      label: "fullstack-express",
+      config: { projectName: "full-exp", frontend: "bootstrap", backend: "express", database: "postgres", ai: "ollama" },
+      expectedService: "backend",
+      expectedUser: "node",
+      dockerfilePath: "backend/Dockerfile",
+    },
+    {
+      label: "fullstack-fastapi",
+      config: { projectName: "full-py", frontend: "nextjs", backend: "fastapi", database: "postgres", ai: "none" },
+      expectedService: "backend",
+      expectedUser: "appuser",
+      dockerfilePath: "backend/Dockerfile",
+    },
+    {
+      label: "backend-gin",
+      config: { projectName: "go-svc", frontend: "none", backend: "gin", database: "redis", ai: "none" },
+      expectedService: "backend",
+      expectedUser: "appuser",
+      dockerfilePath: "backend/Dockerfile",
+    },
+    {
+      label: "tailwind-only",
+      config: { projectName: "tw-ui", frontend: "tailwind", backend: "none", database: "none", ai: "none" },
+      expectedService: "frontend",
+      expectedUser: "node",
+      dockerfilePath: "frontend/Dockerfile",
+    },
+    {
+      label: "nextjs-only",
+      config: { projectName: "next-ui", frontend: "nextjs", backend: "none", database: "postgres", ai: "none" },
+      expectedService: "frontend",
+      expectedUser: "node",
+      dockerfilePath: "frontend/Dockerfile",
+    },
+    {
+      label: "langchain-only",
+      config: { projectName: "lc-ai", frontend: "none", backend: "none", database: "none", ai: "langchain-api" },
+      expectedService: "ai-service",
+      expectedUser: "appuser",
+      dockerfilePath: "ai-service/Dockerfile",
+    },
+    {
+      label: "bootstrap-plus-langchain",
+      config: { projectName: "bs-lc", frontend: "bootstrap", backend: "none", database: "none", ai: "langchain-api" },
+      expectedService: "ai-service",
+      expectedUser: "appuser",
+      dockerfilePath: "ai-service/Dockerfile",
+    },
+  ];
+
+  for (const tc of editableCases) {
+    const files = generateStackFiles(tc.config);
+    const devcontainer = JSON.parse(files[".devcontainer/devcontainer.json"]);
+    const override = files[".devcontainer/docker-compose.devcontainer.yml"];
+    const baseCompose = files["docker-compose.yml"];
+
+    assert.deepEqual(
+      devcontainer.dockerComposeFile,
+      ["../docker-compose.yml", "docker-compose.devcontainer.yml"],
+      tc.label
+    );
+    assert.equal(devcontainer.service, tc.expectedService, tc.label);
+    assert.equal(devcontainer.workspaceFolder, "/workspace", tc.label);
+    assert.equal(devcontainer.remoteUser, tc.expectedUser, tc.label);
+    assert.equal(devcontainer.updateRemoteUserUID, true, tc.label);
+    assert.equal(devcontainer.shutdownAction, "stopCompose", tc.label);
+    assert.ok(devcontainer.postCreateCommand, tc.label);
+
+    // Override targets the primary service with root mount and /workspace working_dir
+    assert.match(override, new RegExp(`^services:\\n  ${tc.expectedService}:`, "m"), tc.label);
+    assert.match(override, /working_dir: \/workspace/, tc.label);
+    assert.match(override, /- \.\.:\/workspace:cached/, tc.label);
+    assert.match(override, /command: sleep infinity/, tc.label);
+
+    // Target service exists in base docker-compose.yml and standalone compose stays unchanged (no /workspace mount)
+    assert.match(baseCompose, new RegExp(`^  ${tc.expectedService}:`, "m"), tc.label);
+    assert.equal(baseCompose.includes("/workspace"), false, tc.label);
+
+    // Dockerfile configures matching non-root USER
+    assert.match(
+      files[tc.dockerfilePath],
+      new RegExp(`^USER ${tc.expectedUser}$`, "m"),
+      tc.label
+    );
+
+    // README Quick Start step 3 explains automatic .env creation in DevContainers
+    assert.match(files["README.md"], /automatically creates `\.env` from `\.env\.example`/);
+  }
+
+  // 2. Non-editable stacks fall back to a dedicated workspace service on devstack-net
+  const fallbackCases = [
+    { label: "bootstrap-only", config: { projectName: "bs-only", frontend: "bootstrap" } },
+    { label: "postgres-only", config: { projectName: "pg-only", database: "postgres" } },
+    { label: "mongodb-only", config: { projectName: "mg-only", database: "mongodb" } },
+    { label: "redis-only", config: { projectName: "rd-only", database: "redis" } },
+    { label: "ollama-only", config: { projectName: "ol-only", ai: "ollama" } },
+    { label: "chromadb-only", config: { projectName: "ch-only", ai: "chromadb" } },
+    {
+      label: "bootstrap-postgres-ollama",
+      config: { projectName: "infra-mix", frontend: "bootstrap", database: "postgres", ai: "ollama" },
+    },
+  ];
+
+  for (const tc of fallbackCases) {
+    const files = generateStackFiles(tc.config);
+    const devcontainer = JSON.parse(files[".devcontainer/devcontainer.json"]);
+    const override = files[".devcontainer/docker-compose.devcontainer.yml"];
+    const baseCompose = files["docker-compose.yml"];
+
+    assert.deepEqual(
+      devcontainer.dockerComposeFile,
+      ["../docker-compose.yml", "docker-compose.devcontainer.yml"],
+      tc.label
+    );
+    assert.equal(devcontainer.service, "workspace", tc.label);
+    assert.equal(devcontainer.workspaceFolder, "/workspace", tc.label);
+    assert.equal(devcontainer.remoteUser, "node", tc.label);
+    assert.equal(devcontainer.updateRemoteUserUID, true, tc.label);
+    assert.equal(devcontainer.shutdownAction, "stopCompose", tc.label);
+
+    assert.match(override, /^services:\n  workspace:/m, tc.label);
+    assert.match(override, /image: node:22-alpine/, tc.label);
+    assert.match(override, /user: node/, tc.label);
+    assert.match(override, /working_dir: \/workspace/, tc.label);
+    assert.match(override, /command: sleep infinity/, tc.label);
+    assert.match(override, /- \.\.:\/workspace:cached/, tc.label);
+    assert.match(override, /networks:\n\s+- devstack-net/, tc.label);
+
+    // Base docker-compose.yml stays untouched (no workspace service or /workspace mount)
+    assert.equal(baseCompose.includes("/workspace"), false, tc.label);
+    assert.doesNotMatch(baseCompose, /^  workspace:/m, tc.label);
+  }
+
+  // 3. Every preset resolves devcontainer.service in combined Compose files
+  for (const [presetName, preset] of Object.entries(PRESETS)) {
+    const files = generateStackFiles({ projectName: presetName, ...preset });
+    const devcontainer = JSON.parse(files[".devcontainer/devcontainer.json"]);
+    const combinedCompose = `${files["docker-compose.yml"]}\n${files[".devcontainer/docker-compose.devcontainer.yml"]}`;
+    assert.match(
+      combinedCompose,
+      new RegExp(`^  ${devcontainer.service}:`, "m"),
+      `Preset ${presetName} must define service ${devcontainer.service}`
+    );
+  }
+
+  // 4. Execute postCreateCommand in /bin/sh to verify idempotent .env creation without overwriting
+  const sampleFiles = generateStackFiles({
+    projectName: "hook-test",
+    backend: "express",
+    database: "postgres",
+  });
+  const { postCreateCommand } = JSON.parse(sampleFiles[".devcontainer/devcontainer.json"]);
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-postcreate-"));
+  try {
+    await fs.writeFile(path.join(tmpDir, ".env.example"), sampleFiles[".env.example"], "utf8");
+
+    // First run creates .env from .env.example
+    await execFileAsync("/bin/sh", ["-c", postCreateCommand], { cwd: tmpDir });
+    const createdEnv = await fs.readFile(path.join(tmpDir, ".env"), "utf8");
+    assert.equal(createdEnv, sampleFiles[".env.example"]);
+
+    // Second run must NOT overwrite user-edited .env
+    const customEnv = "CUSTOM_SECRET=keep-me\n";
+    await fs.writeFile(path.join(tmpDir, ".env"), customEnv, "utf8");
+    await execFileAsync("/bin/sh", ["-c", postCreateCommand], { cwd: tmpDir });
+    const preservedEnv = await fs.readFile(path.join(tmpDir, ".env"), "utf8");
+    assert.equal(preservedEnv, customEnv);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --scan --write and --dry-run include .devcontainer/docker-compose.devcontainer.yml", async () => {
+  const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-scan-dc-"));
+  try {
+    await fs.writeFile(
+      path.join(tmpRepo, "package.json"),
+      JSON.stringify({ name: "scan-dc", dependencies: { express: "^4.21.0" } }),
+      "utf8"
+    );
+
+    const dryRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--scan",
+      tmpRepo,
+      "--dry-run",
+    ]);
+    assert.match(dryRes.stdout, /\[create\] \.devcontainer\/devcontainer\.json/);
+    assert.match(dryRes.stdout, /\[create\] \.devcontainer\/docker-compose\.devcontainer\.yml/);
+
+    const writeRes = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "--scan",
+      tmpRepo,
+      "--write",
+    ]);
+    assert.match(writeRes.stdout, /Wrote: \.devcontainer\/devcontainer\.json/);
+    assert.match(writeRes.stdout, /Wrote: \.devcontainer\/docker-compose\.devcontainer\.yml/);
+
+    const overrideOnDisk = await fs.readFile(
+      path.join(tmpRepo, ".devcontainer/docker-compose.devcontainer.yml"),
+      "utf8"
+    );
+    assert.match(overrideOnDisk, /working_dir: \/workspace/);
+    assert.match(overrideOnDisk, /- \.\.:\/workspace:cached/);
+  } finally {
+    await fs.rm(tmpRepo, { recursive: true, force: true });
+  }
+});
+
