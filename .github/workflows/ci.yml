@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
   merge_group:
+  schedule:
+    - cron: '17 5 * * 1'
 
 permissions:
   contents: read
@@ -23,6 +25,15 @@ jobs:
       cache-npm: false
       test-command: 'npm test'
       extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
+
+  ai-eval:
+    uses: superhypersource/.github/.github/workflows/reusable-ai-eval-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: ''
+      cache-npm: false
+      eval-command: 'npm run eval:ai'
+      scorecard-path: 'eval-scorecard.json'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
