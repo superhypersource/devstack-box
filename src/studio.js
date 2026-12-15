@@ -14,6 +14,9 @@ import { scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const DESIGN_DIR = path.resolve(__dirname, "..", "design");
+const TOKENS_CSS_PATH = path.join(DESIGN_DIR, "tokens.css");
+const A11Y_CSS_PATH = path.join(DESIGN_DIR, "a11y.css");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
@@ -340,6 +343,28 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           },
           draining ? { Connection: "close" } : {}
         );
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/design/tokens.css") {
+        const css = await fs.readFile(TOKENS_CSS_PATH, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(css);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/design/a11y.css") {
+        const css = await fs.readFile(A11Y_CSS_PATH, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(css);
         return;
       }
 

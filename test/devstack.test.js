@@ -1503,6 +1503,11 @@ test("Browser Studio UI includes active highlight, truncation, copy button, load
   assert.match(html, /Generating\.\.\./);
   assert.match(html, /Scanning\.\.\./);
   assert.match(html, /Writing\.\.\./);
+
+  // Shared @superhypersource/tokens a11y baseline and no unreplaced focus:outline-none
+  assert.match(html, /href="\/design\/tokens\.css"/);
+  assert.match(html, /href="\/design\/a11y\.css"/);
+  assert.equal(html.includes("focus:outline-none"), false);
 });
 
 test("docker-compose.yml propagates image and port metadata from STACK_OPTIONS without hardcoded images", async () => {
