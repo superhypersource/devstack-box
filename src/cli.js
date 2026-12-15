@@ -261,8 +261,8 @@ export async function runCli(argv) {
   }
 
   if (args.ui) {
-    const port = args.port ? Number(args.port) : 4173;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    const port = args.port !== undefined ? Number(args.port) : 4173;
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
       throw new Error(`Invalid port "${args.port}"`);
     }
     await startStudioServer({ port, outDir: args.out || process.cwd() });
