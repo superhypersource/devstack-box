@@ -28,3 +28,8 @@ jobs:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
     with:
       run-npm-audit: false
+
+  mcp-conformance:
+    uses: superhypersource/.github/.github/workflows/reusable-mcp-conformance-v1.yml@main
+    with:
+      current-repo: 'devstack-box'
