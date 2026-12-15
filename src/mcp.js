@@ -199,6 +199,44 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
+function parseMeshEnvelope(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  if (typeof raw.traceId !== "string" || raw.traceId.trim().length === 0) {
+    return undefined;
+  }
+  const hopCount = typeof raw.hopCount === "number" && Number.isFinite(raw.hopCount) ? raw.hopCount : 0;
+  const maxHops = typeof raw.maxHops === "number" && Number.isFinite(raw.maxHops) ? raw.maxHops : 12;
+  const depth = typeof raw.depth === "number" && Number.isFinite(raw.depth) ? raw.depth : 0;
+  const maxDepth = typeof raw.maxDepth === "number" && Number.isFinite(raw.maxDepth) ? raw.maxDepth : 4;
+  const deadlineMs =
+    typeof raw.deadlineMs === "number" && Number.isFinite(raw.deadlineMs)
+      ? raw.deadlineMs
+      : undefined;
+  const visitedEdges = Array.isArray(raw.visitedEdges)
+    ? raw.visitedEdges.filter((edge) => typeof edge === "string")
+    : [];
+
+  return {
+    traceId: raw.traceId,
+    ...(typeof raw.parentSpanId === "string" ? { parentSpanId: raw.parentSpanId } : {}),
+    hopCount,
+    maxHops,
+    depth,
+    maxDepth,
+    ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+    visitedEdges,
+  };
+}
+
+function combineSignals(...signals) {
+  const active = signals.filter((s) => s !== undefined);
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  return AbortSignal.any(active);
+}
+
 function requestKey(id) {
   return JSON.stringify(id);
 }
@@ -372,7 +410,38 @@ export async function handleMcpMessage(raw, options = {}) {
         typeof rawToken === "string" || (typeof rawToken === "number" && Number.isFinite(rawToken))
           ? rawToken
           : undefined;
-      const signal = options.signal;
+      const mesh = parseMeshEnvelope(meta?.mesh);
+      const cancelSignal = options.signal;
+
+      let deadlineController;
+      let deadlineTimer;
+      if (mesh?.deadlineMs !== undefined) {
+        const remainingMs = mesh.deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          return ok(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: "Mesh deadline exceeded",
+                  code: "DEADLINE_EXCEEDED",
+                  traceId: mesh.traceId,
+                }),
+              },
+            ],
+            isError: true,
+          });
+        }
+        deadlineController = new AbortController();
+        deadlineTimer = setTimeout(() => {
+          const timeoutErr = new Error("Mesh deadline exceeded");
+          timeoutErr.name = "TimeoutError";
+          deadlineController.abort(timeoutErr);
+        }, remainingMs);
+      }
+
+      const deadlineSignal = deadlineController?.signal;
+      const signal = combineSignals(cancelSignal, deadlineSignal);
 
       const emitProgress = (progress, total, message) => {
         if (progressToken === undefined || signal?.aborted) return;
@@ -391,19 +460,53 @@ export async function handleMcpMessage(raw, options = {}) {
       try {
         const result = await executeMcpTool(toolName, toolArgs, {
           signal,
+          mesh,
           emitProgress,
           preflightFn: options.preflightFn,
           scanFn: options.scanFn,
         });
-        if (signal?.aborted) {
+        if (cancelSignal?.aborted) {
           return null;
+        }
+        if (deadlineSignal?.aborted) {
+          return ok(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: "Mesh deadline exceeded",
+                  code: "DEADLINE_EXCEEDED",
+                  traceId: mesh?.traceId,
+                }),
+              },
+            ],
+            isError: true,
+          });
         }
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
         });
       } catch (e) {
-        if (signal?.aborted || (e && e.name === "AbortError")) {
+        if (cancelSignal?.aborted) {
+          return null;
+        }
+        if (deadlineSignal?.aborted) {
+          return ok(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: "Mesh deadline exceeded",
+                  code: "DEADLINE_EXCEEDED",
+                  traceId: mesh?.traceId,
+                }),
+              },
+            ],
+            isError: true,
+          });
+        }
+        if (e && e.name === "AbortError") {
           return null;
         }
         return ok(id, {
@@ -415,6 +518,8 @@ export async function handleMcpMessage(raw, options = {}) {
           ],
           isError: true,
         });
+      } finally {
+        clearTimeout(deadlineTimer);
       }
     }
 
