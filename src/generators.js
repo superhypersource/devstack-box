@@ -7,6 +7,62 @@ function generateSecret() {
 }
 
 const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
+const PYTHON_SERVICE_IDS = new Set(["fastapi", "langchain-api"]);
+
+function buildWatchLines(serviceId, buildDir) {
+  const dir = buildDir.replace(/^\.\//, "");
+
+  if (NODE_SERVICE_IDS.has(serviceId)) {
+    const ignore = serviceId === "nextjs" ? ["node_modules/", ".next/"] : ["node_modules/"];
+    return [
+      "    develop:",
+      "      watch:",
+      "        - action: sync",
+      `          path: ./${dir}`,
+      "          target: /app",
+      "          ignore:",
+      ...ignore.map((pattern) => `            - ${pattern}`),
+      "        - action: rebuild",
+      `          path: ./${dir}/package.json`,
+    ];
+  }
+
+  if (PYTHON_SERVICE_IDS.has(serviceId)) {
+    return [
+      "    develop:",
+      "      watch:",
+      "        - action: sync",
+      `          path: ./${dir}`,
+      "          target: /app",
+      "          ignore:",
+      "            - .venv/",
+      "            - __pycache__/",
+      "        - action: rebuild",
+      `          path: ./${dir}/requirements.txt`,
+    ];
+  }
+
+  if (serviceId === "bootstrap") {
+    return [
+      "    develop:",
+      "      watch:",
+      "        - action: sync",
+      `          path: ./${dir}`,
+      "          target: /usr/share/nginx/html",
+    ];
+  }
+
+  if (serviceId === "gin") {
+    return [
+      "    develop:",
+      "      watch:",
+      "        - action: rebuild",
+      `          path: ./${dir}`,
+    ];
+  }
+
+  return [];
+}
 
 const HEALTHCHECKED_SERVICES = new Set([
   "postgres",
@@ -217,6 +273,10 @@ function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
     }
   }
 
+  if (spec.build) {
+    lines.push(...buildWatchLines(meta.id, spec.build));
+  }
+
   if (spec.healthcheck && spec.healthcheck.length > 0) {
     lines.push("    healthcheck:");
     for (const entry of spec.healthcheck) {
@@ -277,6 +337,7 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
     }
   }
 
+  lines.push(...buildWatchLines(meta.id, buildDir));
   lines.push("    networks:", "      - devstack-net");
   return lines;
 }
@@ -508,7 +569,11 @@ ${rows}
    \`\`\`bash
    cp .env.example .env
    \`\`\`
-2. Start all containers:
+2. Start all containers with live file sync and automatic rebuilds (Docker Compose v2.22+):
+   \`\`\`bash
+   docker compose up --watch
+   \`\`\`
+   Or run a standard build without watch mode:
    \`\`\`bash
    docker compose up --build
    \`\`\`
