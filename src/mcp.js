@@ -11,6 +11,17 @@ import { planStackFromIdea } from "./planner.js";
 import { scanRepository } from "./scanner.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
+export const DEFAULT_MCP_MAX_CONCURRENCY = 8;
+
+function resolveMaxConcurrency(value, fallback = DEFAULT_MCP_MAX_CONCURRENCY) {
+  if (value !== undefined && value !== null && value !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && Math.floor(parsed) >= 1) {
+      return Math.floor(parsed);
+    }
+  }
+  return fallback;
+}
 
 export const DEVSTACK_MCP_TOOLS = [
   {
@@ -168,12 +179,12 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, options = {}) {
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
     case "devstack_scan_repo": {
-      const scan = await scanRepository(args.target);
+      const scan = await scanRepository(args.target, { signal: options?.signal });
       return {
         sourceType: scan.sourceType,
         detected: scan.detected,
@@ -199,7 +210,7 @@ async function executeMcpTool(name, args) {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
-export async function handleMcpMessage(raw) {
+export async function handleMcpMessage(raw, options = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return err(null, -32600, "Invalid Request");
   }
@@ -261,7 +272,7 @@ export async function handleMcpMessage(raw) {
       }
 
       try {
-        const result = await executeMcpTool(toolName, toolArgs);
+        const result = await executeMcpTool(toolName, toolArgs, { signal: options?.signal });
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -297,11 +308,37 @@ export async function startMcpStdioServer(options = {}) {
     options.requestTimeoutMs ?? process.env.DEVSTACK_MCP_REQUEST_TIMEOUT_MS,
     DEFAULT_MCP_REQUEST_TIMEOUT_MS
   );
+  const maxConcurrentRequests = resolveMaxConcurrency(
+    options.maxConcurrentRequests ?? process.env.DEVSTACK_MCP_MAX_CONCURRENCY,
+    DEFAULT_MCP_MAX_CONCURRENCY
+  );
   const handleMessage =
     typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
 
   const rl = createInterface({ input, crlfDelay: Infinity });
-  let activeRequestPromise = Promise.resolve();
+  const activeRequests = new Set();
+  const activeControllers = new Set();
+  const activeTimers = new Set();
+  let forcedShutdown = false;
+  let rlPaused = false;
+  let slotWaiterResolve = null;
+
+  const wakeSlotWaiter = () => {
+    if (slotWaiterResolve) {
+      const resolve = slotWaiterResolve;
+      slotWaiterResolve = null;
+      resolve();
+    }
+  };
+
+  const waitForSlot = () =>
+    new Promise((resolve) => {
+      if (activeRequests.size < maxConcurrentRequests || lifecycle.isShuttingDown()) {
+        resolve();
+        return;
+      }
+      slotWaiterResolve = resolve;
+    });
 
   const lifecycle = createMcpLifecycle({
     serviceName: "devstack-mcp",
@@ -309,7 +346,24 @@ export async function startMcpStdioServer(options = {}) {
     stderr,
     shutdownTimeoutMs: options.shutdownTimeoutMs,
     processRef: options.processRef,
-    waitForDrain: () => activeRequestPromise.catch(() => {}),
+    waitForDrain: () => Promise.allSettled(activeRequests),
+    onForceShutdown: () => {
+      forcedShutdown = true;
+      for (const controller of activeControllers) {
+        controller.abort(new Error("MCP server forced shutdown"));
+      }
+      for (const timer of activeTimers) {
+        clearTimeout(timer);
+      }
+      activeTimers.clear();
+      wakeSlotWaiter();
+    },
+  });
+
+  rl.once("close", () => {
+    if (lifecycle.isShuttingDown()) {
+      wakeSlotWaiter();
+    }
   });
 
   if (registerSignals) {
@@ -340,38 +394,69 @@ export async function startMcpStdioServer(options = {}) {
         Object.prototype.hasOwnProperty.call(parsed, "id");
       const requestId = hasId && isValidRequestId(parsed.id) ? parsed.id : null;
 
-      let reply;
+      const controller = new AbortController();
+      activeControllers.add(controller);
+
       let timer;
       const requestPromise = Promise.race([
-        Promise.resolve().then(() => handleMessage(parsed)),
+        Promise.resolve().then(() => handleMessage(parsed, { signal: controller.signal })),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             const timeoutErr = new Error(
               `MCP request ${String(requestId ?? "unknown")} timed out after ${requestTimeoutMs}ms`
             );
             timeoutErr.code = "MCP_REQUEST_TIMEOUT";
+            controller.abort(timeoutErr);
             reject(timeoutErr);
           }, requestTimeoutMs);
+          activeTimers.add(timer);
         }),
-      ]).finally(() => {
-        clearTimeout(timer);
-      });
+      ])
+        .then(
+          (reply) => {
+            if (reply !== null && !forcedShutdown) {
+              output.write(`${JSON.stringify(reply)}\n`);
+            }
+          },
+          (e) => {
+            if (forcedShutdown) return;
+            const message = e instanceof Error ? e.message : String(e);
+            stderr.write(`[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`);
+            output.write(`${JSON.stringify(err(requestId, -32603, message))}\n`);
+          }
+        )
+        .finally(() => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            activeTimers.delete(timer);
+          }
+          activeRequests.delete(requestPromise);
+          activeControllers.delete(controller);
+          if (rlPaused && activeRequests.size < maxConcurrentRequests) {
+            rlPaused = false;
+            if (!lifecycle.isShuttingDown()) {
+              rl.resume();
+            }
+            wakeSlotWaiter();
+          }
+        });
 
-      activeRequestPromise = requestPromise;
+      activeRequests.add(requestPromise);
 
-      try {
-        reply = await requestPromise;
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        stderr.write(`[devstack-mcp] Request ${String(requestId ?? "unknown")} failed: ${message}\n`);
-        reply = err(requestId, -32603, message);
-      }
-
-      if (reply !== null) {
-        output.write(`${JSON.stringify(reply)}\n`);
+      if (activeRequests.size >= maxConcurrentRequests) {
+        rlPaused = true;
+        rl.pause();
+        await waitForSlot();
       }
     }
+
+    if (lifecycle.isShuttingDown()) {
+      await lifecycle.shutdown();
+    } else {
+      await Promise.allSettled(activeRequests);
+    }
   } finally {
+    wakeSlotWaiter();
     lifecycle.detachSignals();
     rl.close();
   }

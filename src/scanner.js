@@ -45,6 +45,24 @@ export function parseGitHubRepo(cloneUrl) {
   return { owner: match[1], repo: match[2] };
 }
 
+function createScanAbortError(reason) {
+  if (reason instanceof Error) {
+    return reason;
+  }
+  const err = new Error(reason ? `Repository scan aborted: ${String(reason)}` : "Repository scan aborted");
+  err.name = "AbortError";
+  err.code = "ABORT_ERR";
+  if (reason !== undefined) {
+    err.cause = reason;
+  }
+  return err;
+}
+
+function createRequestSignal(timeoutMs, parentSignal) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal;
+}
+
 export async function defaultCloneRepo(cloneUrl, destDir, options = {}) {
   const timeoutMs = resolveTimeoutMs(
     options.cloneTimeoutMs ?? options.timeoutMs,
@@ -54,6 +72,7 @@ export async function defaultCloneRepo(cloneUrl, destDir, options = {}) {
   await runBoundedCommand("git", ["clone", "--depth", "1", cloneUrl, destDir], {
     timeoutMs,
     killGraceMs: options.killGraceMs,
+    signal: options.signal,
     env: {
       GIT_TERMINAL_PROMPT: "0",
       ...(options.env || {}),
@@ -74,9 +93,13 @@ async function fetchGitHubManifests({
   fetchFn = globalThis.fetch,
   githubToken = process.env.GITHUB_TOKEN,
   timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+  signal,
 }) {
   if (typeof fetchFn !== "function") {
     throw new Error("Fetch API is not available");
+  }
+  if (signal?.aborted) {
+    throw createScanAbortError(signal.reason);
   }
 
   const token = (githubToken || "").trim();
@@ -92,7 +115,7 @@ async function fetchGitHubManifests({
       ...baseHeaders,
       Accept: "application/vnd.github+json",
     },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: createRequestSignal(timeoutMs, signal),
   });
 
   if (metaRes.status !== 200) {
@@ -100,6 +123,9 @@ async function fetchGitHubManifests({
   }
 
   const meta = await metaRes.json();
+  if (signal?.aborted) {
+    throw createScanAbortError(signal.reason);
+  }
   const defaultBranch = meta && typeof meta.default_branch === "string" ? meta.default_branch.trim() : "";
   if (!defaultBranch) {
     throw new Error("GitHub metadata response missing default_branch");
@@ -111,7 +137,7 @@ async function fetchGitHubManifests({
     const res = await fetchFn(`${rawBaseUrl}/${manifestPath}`, {
       method: "GET",
       headers: baseHeaders,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: createRequestSignal(timeoutMs, signal),
     });
     if (res.status === 404) return [manifestPath, null];
     if (res.status === 200 || res.ok) return [manifestPath, await res.text()];
@@ -122,7 +148,7 @@ async function fetchGitHubManifests({
     const res = await fetchFn(`${rawBaseUrl}/${manifestPath}`, {
       method: "HEAD",
       headers: baseHeaders,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: createRequestSignal(timeoutMs, signal),
     });
     if (res.status === 404) return [manifestPath, false];
     if (res.status === 200 || res.ok) return [manifestPath, true];
@@ -349,6 +375,11 @@ export function analyzeManifests({
  * detect its stack, suggest missing capabilities, and generate container files.
  */
 export async function scanRepository(targetPath, options = {}) {
+  const { signal } = options;
+  if (signal?.aborted) {
+    throw createScanAbortError(signal.reason);
+  }
+
   const cloneUrl = resolveGitHubCloneUrl(targetPath);
   if (cloneUrl) {
     const repoBaseName = path.basename(cloneUrl, ".git").replace(/[^a-zA-Z0-9_-]/g, "-") || "github-app";
@@ -365,6 +396,7 @@ export async function scanRepository(targetPath, options = {}) {
             fetchFn: options.fetchFn || globalThis.fetch,
             githubToken: options.githubToken,
             timeoutMs: options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+            signal,
           });
           const analysis = analyzeManifests({
             manifests,
@@ -378,16 +410,26 @@ export async function scanRepository(targetPath, options = {}) {
             path: cloneUrl,
             ...analysis,
           };
-        } catch {
+        } catch (err) {
+          if (signal?.aborted) {
+            throw err;
+          }
           // Fall back to shallow clone on HTTP auth, rate-limit, server, network, or timeout errors.
         }
       }
     }
 
+    if (signal?.aborted) {
+      throw createScanAbortError(signal.reason);
+    }
+
     const tmpCloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-gh-"));
     const cloneFn = options.cloneFn || ((url, dest) => defaultCloneRepo(url, dest, options));
     try {
-      await cloneFn(cloneUrl, tmpCloneDir);
+      await cloneFn(cloneUrl, tmpCloneDir, { signal });
+      if (signal?.aborted) {
+        throw createScanAbortError(signal.reason);
+      }
       const localResult = await scanLocalDirectory(tmpCloneDir, {
         projectName: repoBaseName,
         generateStackFilesFn,

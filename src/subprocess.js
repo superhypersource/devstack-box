@@ -18,9 +18,25 @@ export function resolveTimeoutMs(explicitMs, envVarName, fallbackMs) {
   return fallbackMs;
 }
 
+function createAbortError(cmd, args, reason, { killed = false, signal, stdout = "", stderr = "" } = {}) {
+  const err = new Error(`Command aborted: ${cmd} ${args.join(" ")}`);
+  err.name = "AbortError";
+  err.code = "ABORT_ERR";
+  err.killed = killed;
+  if (signal !== undefined) {
+    err.signal = signal;
+  }
+  err.stdout = stdout;
+  err.stderr = stderr;
+  if (reason !== undefined) {
+    err.cause = reason;
+  }
+  return err;
+}
+
 /**
  * Run an external command with non-interactive defaults, an explicit timeout,
- * and SIGTERM -> SIGKILL escalation if the child ignores SIGTERM.
+ * optional AbortSignal cancellation, and SIGTERM -> SIGKILL escalation if the child ignores SIGTERM.
  */
 export function runBoundedCommand(cmd, args = [], options = {}) {
   const timeoutMs = resolveTimeoutMs(
@@ -33,6 +49,11 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
     typeof options.maxBuffer === "number" && Number.isFinite(options.maxBuffer) && options.maxBuffer > 0
       ? Math.floor(options.maxBuffer)
       : DEFAULT_MAX_BUFFER;
+  const abortSignal = options.signal;
+
+  if (abortSignal?.aborted) {
+    return Promise.reject(createAbortError(cmd, args, abortSignal.reason));
+  }
 
   const env = {
     ...process.env,
@@ -52,6 +73,7 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let settled = false;
+    let aborted = false;
     let timedOut = false;
     let bufferExceeded = false;
     let killTimer = null;
@@ -84,6 +106,22 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
         killTimer.unref?.();
       }
     };
+
+    const onAbort = () => {
+      aborted = true;
+      escalateKill();
+    };
+
+    const cleanup = () => {
+      clearTimers();
+      if (abortSignal) {
+        abortSignal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    if (abortSignal) {
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+    }
 
     const getOutput = () => ({
       stdout: Buffer.concat(stdoutChunks).toString("utf8"),
@@ -129,7 +167,7 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
     });
 
     child.on("error", (err) => {
-      clearTimers();
+      cleanup();
       const { stdout, stderr } = getOutput();
       err.stdout = stdout;
       err.stderr = stderr;
@@ -137,8 +175,20 @@ export function runBoundedCommand(cmd, args = [], options = {}) {
     });
 
     child.on("close", (code, signal) => {
-      clearTimers();
+      cleanup();
       const { stdout, stderr } = getOutput();
+
+      if (aborted) {
+        finishReject(
+          createAbortError(cmd, args, abortSignal?.reason, {
+            killed: true,
+            signal: signal || "SIGTERM",
+            stdout,
+            stderr,
+          }),
+        );
+        return;
+      }
 
       if (timedOut) {
         const err = new Error(`Command timed out after ${timeoutMs}ms: ${cmd} ${args.join(" ")}`);
