@@ -10,10 +10,11 @@ import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { planStackFromIdea } from "./planner.js";
 import { runPreflightChecks } from "./preflight.js";
 import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
-import { scanRepository } from "./scanner.js";
+import { scanRepository, selectLocalScanContainerFiles } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
+const UI_CSS_PATH = path.join(__dirname, "studio-ui.css");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
@@ -198,6 +199,32 @@ async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
   return { realRootDir, baseDir: candidateReal };
 }
 
+async function validateFilesInsideTargetDir(realTargetDir, files) {
+  for (const relPath of Object.keys(files)) {
+    const fullPath = path.resolve(realTargetDir, relPath);
+    if (!isPathInside(realTargetDir, fullPath, { allowEqual: false })) {
+      throw new HttpError(400, `Invalid generated file path "${relPath}"`);
+    }
+    const realFileParent = await resolveRealPathWithFallback(path.dirname(fullPath));
+    if (!isPathInside(realTargetDir, realFileParent, { allowEqual: true })) {
+      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
+    }
+    try {
+      const fileStat = await fs.lstat(fullPath);
+      if (fileStat.isSymbolicLink()) {
+        throw new HttpError(400, `Target file path "${relPath}" cannot be a symbolic link`);
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      if (err.code !== "ENOENT") throw err;
+    }
+    const realFilePath = await resolveRealPathWithFallback(fullPath);
+    if (!isPathInside(realTargetDir, realFilePath, { allowEqual: false })) {
+      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
+    }
+  }
+}
+
 async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files, { force = false } = {}) {
   const projectName = validateProjectName(rawProjectName);
   const { realRootDir, baseDir } = await resolveSandboxedBaseDir(defaultOutDir, requestedOutDir);
@@ -225,20 +252,7 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
     if (err.code !== "ENOENT") throw err;
   }
 
-  for (const relPath of Object.keys(files)) {
-    const fullPath = path.resolve(realTargetDir, relPath);
-    if (!isPathInside(realTargetDir, fullPath, { allowEqual: false })) {
-      throw new HttpError(400, `Invalid generated file path "${relPath}"`);
-    }
-    const realFileParent = await resolveRealPathWithFallback(path.dirname(fullPath));
-    if (!isPathInside(realTargetDir, realFileParent, { allowEqual: true })) {
-      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
-    }
-    const realFilePath = await resolveRealPathWithFallback(fullPath);
-    if (!isPathInside(realTargetDir, realFilePath, { allowEqual: false })) {
-      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
-    }
-  }
+  await validateFilesInsideTargetDir(realTargetDir, files);
 
   try {
     await safeWriteFiles(realTargetDir, files, { force: force === true });
@@ -247,6 +261,45 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
       throw new HttpError(
         409,
         `Target directory "${projectName}" has existing files (${err.conflicts.join(", ")}). Confirm overwrite to replace them.`,
+        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts }
+      );
+    }
+    throw err;
+  }
+
+  return realTargetDir;
+}
+
+async function writeLocalScanBundle(targetPath, files, { force = false } = {}) {
+  const resolvedTarget = path.resolve(targetPath);
+
+  let stat;
+  try {
+    stat = await fs.lstat(resolvedTarget);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      throw new HttpError(400, `Target repository directory not found: "${resolvedTarget}"`);
+    }
+    throw err;
+  }
+
+  if (stat.isSymbolicLink()) {
+    throw new HttpError(400, "Target repository directory cannot be a symbolic link");
+  }
+  if (!stat.isDirectory()) {
+    throw new HttpError(400, `Target repository path "${resolvedTarget}" is not a directory`);
+  }
+
+  const realTargetDir = await resolveRealPathWithFallback(resolvedTarget);
+  await validateFilesInsideTargetDir(realTargetDir, files);
+
+  try {
+    await safeWriteFiles(realTargetDir, files, { force: force === true });
+  } catch (err) {
+    if (err instanceof FileConflictError) {
+      throw new HttpError(
+        409,
+        `Target repository "${realTargetDir}" has existing files (${err.conflicts.join(", ")}). Confirm overwrite to replace them.`,
         { code: "DIR_NOT_EMPTY", conflicts: err.conflicts }
       );
     }
@@ -320,6 +373,8 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
   const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+  const scanRepositoryFn =
+    typeof options.scanRepositoryFn === "function" ? options.scanRepositoryFn : scanRepository;
   const isDraining = typeof options.isDraining === "function" ? options.isDraining : () => false;
 
   const server = http.createServer(async (req, res) => {
@@ -352,6 +407,17 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           "X-Content-Type-Options": "nosniff",
         });
         res.end(html);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/studio.css") {
+        const css = await fs.readFile(UI_CSS_PATH, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(css);
         return;
       }
 
@@ -398,8 +464,51 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       if (req.method === "POST" && url.pathname === "/api/scan") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
-        const result = await scanRepository(body.path);
+        const result = await scanRepositoryFn(body.path);
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/scan/write") {
+        validatePostRequest(req, host, csrfToken);
+        const body = await readJsonBody(req, maxBodyBytes);
+        if (typeof body.path !== "string" || !body.path.trim() || body.path.includes("\0")) {
+          throw new HttpError(400, "Missing or invalid scan path");
+        }
+        const scanTarget = body.path.trim();
+        const result = await scanRepositoryFn(scanTarget);
+        const force = body.force === true || body.overwrite === true;
+
+        if (result.sourceType === "github") {
+          const rawProjectName =
+            body.projectName !== undefined && String(body.projectName).trim() !== ""
+              ? body.projectName
+              : result.detected.projectName;
+          const projectName = validateProjectName(rawProjectName);
+          const writtenTo = await writeBundle(
+            defaultOutDir,
+            body.outDir,
+            projectName,
+            result.generatedFiles,
+            { force }
+          );
+          sendJson(res, 200, {
+            files: result.generatedFiles,
+            writtenTo,
+            sourceType: "github",
+            detected: result.detected,
+          });
+          return;
+        }
+
+        const filesToWrite = selectLocalScanContainerFiles(result.generatedFiles);
+        const writtenTo = await writeLocalScanBundle(result.path, filesToWrite, { force });
+        sendJson(res, 200, {
+          files: filesToWrite,
+          writtenTo,
+          sourceType: "local",
+          detected: result.detected,
+        });
         return;
       }
 

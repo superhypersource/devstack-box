@@ -1,14 +1,14 @@
 import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { PRESETS, STACK_OPTIONS } from "./catalog.js";
+import { findOption, PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
 import { startMcpStdioServer } from "./mcp.js";
 import { planStackFromIdea } from "./planner.js";
 import { formatPreflightReport, runPreflightChecks } from "./preflight.js";
 import { formatDryRunPlan, safeWriteFiles } from "./safe-writer.js";
-import { scanRepository } from "./scanner.js";
+import { scanRepository, selectLocalScanContainerFiles } from "./scanner.js";
 import { startStudioServer } from "./studio.js";
 
 const HELP_TEXT = `
@@ -131,10 +131,11 @@ function formatCatalog() {
   return lines.join("\n") + "\n";
 }
 
-async function promptChoice(rl, title, options) {
-  console.log(`\n${title}`);
+async function promptChoice(rl, title, options, log = console.log) {
+  log(`\n${title}`);
   options.forEach((opt, idx) => {
-    console.log(`  ${idx + 1}. ${opt.label} — ${opt.description}`);
+    const desc = opt.description ? ` — ${opt.description}` : "";
+    log(`  ${idx + 1}. ${opt.label}${desc}`);
   });
 
   while (true) {
@@ -144,14 +145,109 @@ async function promptChoice(rl, title, options) {
     if (Number.isInteger(num) && num >= 1 && num <= options.length) {
       return options[num - 1].id;
     }
-    console.log(`Please enter a number between 1 and ${options.length}.`);
+    log(`Please enter a number between 1 and ${options.length}.`);
   }
 }
 
-async function runInteractiveWizard(baseArgs) {
-  const rl = readline.createInterface({ input, output });
+const PORT_SERVICE_LABELS = {
+  frontend: "Frontend",
+  backend: "Backend",
+  database: "Database",
+  ai: "AI",
+};
+
+async function promptPortOverrides(rl, stack, log = console.log) {
+  const activeServices = [];
+  for (const category of ["frontend", "backend", "database", "ai"]) {
+    const selectedId = stack[category] || "none";
+    const opt = findOption(category, selectedId);
+    if (opt && opt.port) {
+      activeServices.push({ category, label: PORT_SERVICE_LABELS[category], defaultPort: opt.port });
+    }
+  }
+
+  if (activeServices.length === 0) {
+    return undefined;
+  }
+
+  const customizeRaw = (await rl.question("\nOverride default host ports? (y/N): ")).trim().toLowerCase();
+  if (customizeRaw !== "y" && customizeRaw !== "yes") {
+    return undefined;
+  }
+
+  const overrides = {};
+  for (const svc of activeServices) {
+    while (true) {
+      const answer = (
+        await rl.question(`  ${svc.label} host port (default ${svc.defaultPort}): `)
+      ).trim();
+      if (answer === "") break;
+      const parsed = Number(answer);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        overrides[svc.category] = parsed;
+        break;
+      }
+      log("  Please enter a valid port number between 1 and 65535, or press Enter for default.");
+    }
+  }
+
+  return Object.keys(overrides).length > 0 ? overrides : undefined;
+}
+
+function createPromptSession(rlInput, rlOutput) {
+  const rl = readline.createInterface({ input: rlInput, output: rlOutput });
+  const bufferedLines = [];
+  const waiters = [];
+  let closed = false;
+
+  rl.on("line", (line) => {
+    if (waiters.length > 0) {
+      const { resolve } = waiters.shift();
+      resolve(line);
+    } else {
+      bufferedLines.push(line);
+    }
+  });
+
+  rl.on("close", () => {
+    closed = true;
+    while (waiters.length > 0) {
+      const { resolve } = waiters.shift();
+      resolve("");
+    }
+  });
+
+  return {
+    question(promptText) {
+      rlOutput.write(promptText);
+      if (bufferedLines.length > 0) {
+        return Promise.resolve(bufferedLines.shift());
+      }
+      if (closed) {
+        return Promise.resolve("");
+      }
+      return new Promise((resolve) => {
+        waiters.push({ resolve });
+      });
+    },
+    close() {
+      rl.close();
+    },
+  };
+}
+
+export async function runInteractiveWizard(baseArgs = {}, io = {}) {
+  const rlInput = io.input || input;
+  const rlOutput = io.output || output;
+  const log = io.output
+    ? (msg = "") => {
+        rlOutput.write(`${msg}\n`);
+      }
+    : console.log;
+
+  const rl = createPromptSession(rlInput, rlOutput);
   try {
-    console.log("\nDevStack Box — Apna Container Environment Chunein\n");
+    log("\nDevStack Box — Interactive Container Environment Setup\n");
 
     const nameInput = (
       await rl.question(`Project name (${baseArgs.name || "my-devstack"}): `)
@@ -159,41 +255,91 @@ async function runInteractiveWizard(baseArgs) {
     const projectName = nameInput || baseArgs.name || "my-devstack";
 
     const presetKeys = Object.keys(PRESETS);
-    console.log("\nSetup Mode:");
-    console.log("  1. Custom Stack (Frontend + Backend + DB + AI khud chunein)");
-    console.log("  2. Idea Mode (Apna idea likhein, tool khud stack chunega)");
+    const totalModes = presetKeys.length + 3;
+    log("\nSetup Mode:");
+    log("  1. Custom Stack (Choose Frontend, Backend, Database, and AI)");
+    log("  2. Idea Mode (Describe your app idea to auto-select a stack)");
+    log("  3. Business Pack (Choose a white-label Business-in-a-Box pack)");
     presetKeys.forEach((key, idx) => {
-      console.log(`  ${idx + 3}. Preset: ${PRESETS[key].label}`);
+      log(`  ${idx + 4}. Preset: ${PRESETS[key].label}`);
     });
 
-    const modeRaw = (await rl.question(`Choose [1-${presetKeys.length + 2}] (default 1): `)).trim();
-    const modeIdx = modeRaw === "" ? 1 : Number(modeRaw);
+    let modeIdx;
+    while (true) {
+      const modeRaw = (await rl.question(`Choose [1-${totalModes}] (default 1): `)).trim();
+      if (modeRaw === "") {
+        modeIdx = 1;
+        break;
+      }
+      const parsed = Number(modeRaw);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= totalModes) {
+        modeIdx = parsed;
+        break;
+      }
+      log(`Please enter a number between 1 and ${totalModes}.`);
+    }
 
     if (modeIdx === 2) {
       const ideaText = (await rl.question("Describe your app idea: ")).trim();
       const plan = planStackFromIdea(ideaText, nameInput || baseArgs.name);
-      console.log("\nPlanned Stack:");
-      plan.rationale.forEach((r) => console.log(`  * ${r}`));
-      return plan;
+      log("\nPlanned Stack:");
+      plan.rationale.forEach((r) => log(`  * ${r}`));
+      const ports = await promptPortOverrides(rl, plan, log);
+      return {
+        mode: "stack",
+        projectName: plan.projectName,
+        frontend: plan.frontend,
+        backend: plan.backend,
+        database: plan.database,
+        ai: plan.ai,
+        rationale: plan.rationale,
+        ports,
+      };
     }
 
-    if (Number.isInteger(modeIdx) && modeIdx >= 3 && modeIdx <= presetKeys.length + 2) {
-      const preset = PRESETS[presetKeys[modeIdx - 3]];
+    if (modeIdx === 3) {
+      const packOptions = Object.entries(BUSINESS_PACKS).map(([id, pack]) => ({
+        id,
+        label: `${id} — ${pack.label}`,
+        description: "",
+      }));
+      const packId = await promptChoice(rl, "Choose Business Pack:", packOptions, log);
+      const pack = BUSINESS_PACKS[packId];
+      const brandInput = (await rl.question(`Brand name (${pack.defaultBrand}): `)).trim();
+      const contactInput = (await rl.question(`Contact number (${pack.defaultContact}): `)).trim();
+      const ports = await promptPortOverrides(rl, pack.stack, log);
       return {
+        mode: "pack",
+        packId,
+        projectName: nameInput || baseArgs.name || packId,
+        brandName: brandInput || pack.defaultBrand,
+        contact: contactInput || pack.defaultContact,
+        ports,
+      };
+    }
+
+    if (modeIdx >= 4 && modeIdx <= totalModes) {
+      const preset = PRESETS[presetKeys[modeIdx - 4]];
+      const ports = await promptPortOverrides(rl, preset, log);
+      return {
+        mode: "stack",
         projectName,
         frontend: preset.frontend,
         backend: preset.backend,
         database: preset.database,
         ai: preset.ai,
+        ports,
       };
     }
 
-    const frontend = await promptChoice(rl, "1) Frontend Framework:", STACK_OPTIONS.frontend);
-    const backend = await promptChoice(rl, "2) Backend Framework:", STACK_OPTIONS.backend);
-    const database = await promptChoice(rl, "3) Database / Cache:", STACK_OPTIONS.database);
-    const ai = await promptChoice(rl, "4) AI / Vector Layer:", STACK_OPTIONS.ai);
+    const frontend = await promptChoice(rl, "1) Frontend Framework:", STACK_OPTIONS.frontend, log);
+    const backend = await promptChoice(rl, "2) Backend Framework:", STACK_OPTIONS.backend, log);
+    const database = await promptChoice(rl, "3) Database / Cache:", STACK_OPTIONS.database, log);
+    const ai = await promptChoice(rl, "4) AI / Vector Layer:", STACK_OPTIONS.ai, log);
+    const stack = { projectName, frontend, backend, database, ai };
+    const ports = await promptPortOverrides(rl, stack, log);
 
-    return { projectName, frontend, backend, database, ai };
+    return { mode: "stack", ...stack, ports };
   } finally {
     rl.close();
   }
@@ -304,19 +450,7 @@ export async function runCli(argv) {
           console.log(`\nWrote ${outcome.written.length} container files to ${dest}`);
         }
       } else {
-        const targetFiles = [
-          "docker-compose.yml",
-          ".devcontainer/devcontainer.json",
-          ".env.example",
-          "db/migrate.sh",
-          "db/migrations/001_initial.sql",
-        ];
-        const filesToWrite = {};
-        for (const rel of targetFiles) {
-          if (result.generatedFiles[rel]) {
-            filesToWrite[rel] = result.generatedFiles[rel];
-          }
-        }
+        const filesToWrite = selectLocalScanContainerFiles(result.generatedFiles);
         const outcome = await writeGeneratedFiles(result.path, filesToWrite, {
           force: args.force,
           dryRun: args.dryRun,
@@ -410,21 +544,44 @@ export async function runCli(argv) {
 
   const outBase = path.resolve(args.out || process.cwd());
   const targetDir = path.join(outBase, selection.projectName);
-  const files = generateStackFiles({ ...selection, ports: portOverrides });
+  const mergedPorts =
+    selection.ports || portOverrides
+      ? { ...(selection.ports || {}), ...(portOverrides || {}) }
+      : undefined;
+  const files =
+    selection.mode === "pack"
+      ? generateBusinessPackFiles({
+          packId: selection.packId,
+          projectName: selection.projectName,
+          brandName: selection.brandName,
+          contact: selection.contact,
+          ports: mergedPorts,
+        })
+      : generateStackFiles({ ...selection, ports: mergedPorts });
   const outcome = await writeGeneratedFiles(targetDir, files, {
     force: args.force,
     dryRun: args.dryRun,
   });
 
   if (outcome.dryRun) {
-    printDryRun(selection.projectName, targetDir, outcome.plan);
+    printDryRun(
+      selection.mode === "pack" ? `pack "${selection.packId}"` : selection.projectName,
+      targetDir,
+      outcome.plan
+    );
     return;
   }
 
-  console.log(`\nCreated "${selection.projectName}" at ${targetDir}`);
-  console.log(`Generated ${outcome.written.length} files:`);
-  for (const file of outcome.written) {
-    console.log(`  - ${file}`);
+  if (selection.mode === "pack") {
+    console.log(
+      `\nCreated Business Pack "${selection.packId}" at ${targetDir} (${outcome.written.length} files)`
+    );
+  } else {
+    console.log(`\nCreated "${selection.projectName}" at ${targetDir}`);
+    console.log(`Generated ${outcome.written.length} files:`);
+    for (const file of outcome.written) {
+      console.log(`  - ${file}`);
+    }
   }
   console.log("\nNext steps:");
   console.log(`  cd ${selection.projectName}`);
