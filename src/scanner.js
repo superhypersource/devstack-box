@@ -26,6 +26,30 @@ const EXISTENCE_MANIFEST_PATHS = [
   ".env.example",
 ];
 
+export const LOCAL_SCAN_CONTAINER_FILES = [
+  "docker-compose.yml",
+  ".devcontainer/devcontainer.json",
+  ".env.example",
+  "db/migrate.sh",
+  "db/migrations/001_initial.sql",
+];
+
+/**
+ * Select only the container/migration file subset written in place for local repository scans.
+ */
+export function selectLocalScanContainerFiles(generatedFiles = {}) {
+  const filesToWrite = {};
+  for (const relPath of LOCAL_SCAN_CONTAINER_FILES) {
+    if (
+      Object.prototype.hasOwnProperty.call(generatedFiles, relPath) &&
+      generatedFiles[relPath] !== undefined
+    ) {
+      filesToWrite[relPath] = generatedFiles[relPath];
+    }
+  }
+  return filesToWrite;
+}
+
 export function resolveGitHubCloneUrl(target) {
   const trimmed = (target || "").trim();
   if (/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*(\.git)?\/?$/.test(trimmed)) {
