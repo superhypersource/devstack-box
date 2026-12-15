@@ -9,3 +9,5 @@ Thumbs.db
 *.pem
 *.p12
 *.pfx
+eval-scorecard.json
+live-eval-scorecard.json

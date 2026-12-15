@@ -173,7 +173,11 @@ const AI_COMPOSE_SPECS = {
     buildEnvLines: () => [
       "AI_PROVIDER=gemini",
       "GEMINI_API_KEY=your-gemini-api-key",
+      "GEMINI_MODEL=gemini-2.5-flash-001",
       "OPENAI_API_KEY=your-openai-api-key",
+      "OPENAI_MODEL=gpt-4o-mini",
+      "OLLAMA_BASE_URL=http://ollama:11434",
+      "OLLAMA_MODEL=llama3.2:1b",
     ],
   },
 };

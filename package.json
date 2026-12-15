@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
-    "test": "node --test"
+    "test": "node --test",
+    "eval:ai": "node scripts/run-ai-evals.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

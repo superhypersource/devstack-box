@@ -1,0 +1,110 @@
+{
+  "version": "1.0.0",
+  "suite": "devstack-box-planner",
+  "thresholds": {
+    "minExactMatchRate": 0.9,
+    "minFieldAccuracy": 0.95
+  },
+  "cases": [
+    {
+      "id": "hinglish-upi-ecommerce",
+      "idea": "Mujhe ek e-commerce app chahiye jisme UPI payment ho",
+      "expected": {
+        "frontend": "nextjs",
+        "backend": "express",
+        "database": "postgres",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "offline-hindi-doctor-ai",
+      "idea": "Offline private Hindi doctor advisor AI",
+      "expected": {
+        "frontend": "tailwind",
+        "backend": "fastapi",
+        "database": "postgres",
+        "ai": "ollama"
+      }
+    },
+    {
+      "id": "high-speed-go-redis-microservice",
+      "idea": "High speed backend only microservice with redis cache",
+      "expected": {
+        "frontend": "none",
+        "backend": "gin",
+        "database": "redis",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "rag-pdf-knowledge-assistant",
+      "idea": "AI RAG assistant to search PDF knowledge documents",
+      "expected": {
+        "frontend": "tailwind",
+        "backend": "fastapi",
+        "database": "mongodb",
+        "ai": "chromadb"
+      }
+    },
+    {
+      "id": "langchain-gemini-tutor",
+      "idea": "LangChain Gemini AI tutor chatbot with user accounts",
+      "expected": {
+        "frontend": "tailwind",
+        "backend": "fastapi",
+        "database": "postgres",
+        "ai": "langchain-api"
+      }
+    },
+    {
+      "id": "saas-admin-dashboard-postgres",
+      "idea": "SaaS admin portal with auth, billing, and postgres database",
+      "expected": {
+        "frontend": "nextjs",
+        "backend": "fastapi",
+        "database": "postgres",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "portfolio-blog-bootstrap",
+      "idea": "Simple static portfolio and blog website with contact form",
+      "expected": {
+        "frontend": "bootstrap",
+        "backend": "fastapi",
+        "database": "postgres",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "mern-realtime-chat-redis",
+      "idea": "MERN realtime chat application with session cache",
+      "expected": {
+        "frontend": "tailwind",
+        "backend": "express",
+        "database": "redis",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "mongo-catalog-store",
+      "idea": "Online shop with flexible MongoDB product catalog",
+      "expected": {
+        "frontend": "nextjs",
+        "backend": "fastapi",
+        "database": "mongodb",
+        "ai": "none"
+      }
+    },
+    {
+      "id": "golang-webhook-gateway-api-only",
+      "idea": "Low latency golang webhook gateway REST API",
+      "expected": {
+        "frontend": "none",
+        "backend": "gin",
+        "database": "postgres",
+        "ai": "none"
+      }
+    }
+  ]
+}
