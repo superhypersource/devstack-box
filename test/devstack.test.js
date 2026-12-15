@@ -2615,3 +2615,12 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("Browser Studio HTML includes reduced-motion CSS, spinner, and scroll guards", async () => {
+  const studioHtml = await fs.readFile(path.join(process.cwd(), "src", "studio-ui.html"), "utf8");
+  assert.match(studioHtml, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(studioHtml, /animate-spin motion-reduce:animate-none/);
+  assert.match(studioHtml, /function getScrollBehavior\(\)/);
+  assert.match(studioHtml, /behavior:\s*getScrollBehavior\(\)/);
+  assert.equal(studioHtml.includes('behavior: "smooth"'), false);
+});
