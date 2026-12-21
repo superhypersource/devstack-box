@@ -22,6 +22,15 @@
       .code-scroll::-webkit-scrollbar-thumb:hover {
         background: #475569;
       }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+          scroll-behavior: auto !important;
+        }
+      }
     </style>
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100">
@@ -388,7 +397,7 @@
       function createSpinnerElement() {
         const svgNS = "http://www.w3.org/2000/svg";
         const svg = document.createElementNS(svgNS, "svg");
-        svg.setAttribute("class", "h-3.5 w-3.5 animate-spin shrink-0");
+        svg.setAttribute("class", "h-3.5 w-3.5 animate-spin motion-reduce:animate-none shrink-0");
         svg.setAttribute("viewBox", "0 0 24 24");
         svg.setAttribute("fill", "none");
         svg.setAttribute("aria-hidden", "true");
@@ -529,6 +538,12 @@
         }
       }
 
+      function getScrollBehavior() {
+        return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth";
+      }
+
       function showFile(name, { scrollOnMobile = false } = {}) {
         activeFile = name;
         document.getElementById("active-file").textContent = name;
@@ -538,7 +553,7 @@
 
         if (scrollOnMobile && window.matchMedia("(max-width: 767px)").matches) {
           document.getElementById("file-preview-pane")?.scrollIntoView({
-            behavior: "smooth",
+            behavior: getScrollBehavior(),
             block: "start",
           });
         }
