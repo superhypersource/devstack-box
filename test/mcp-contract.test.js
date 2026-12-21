@@ -133,3 +133,84 @@ test("devstack-box stdio server processes notifications/cancelled without blocki
   assert.equal(frames.find((f) => f.id === 77), undefined);
   assert.deepEqual(frames.find((f) => f.id === 78)?.result, {});
 });
+
+test("devstack-box parses _meta.mesh and enforces deadlineMs", async () => {
+  let invoked = false;
+  const expiredRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 90,
+      method: "tools/call",
+      params: {
+        name: "devstack_preflight",
+        arguments: {},
+        _meta: {
+          mesh: {
+            traceId: "trace-expired-1",
+            hopCount: 1,
+            maxHops: 12,
+            depth: 1,
+            maxDepth: 4,
+            deadlineMs: Date.now() - 1000,
+            visitedEdges: ["super-cli:super_mesh_run"],
+          },
+        },
+      },
+    },
+    {
+      preflightFn: async () => {
+        invoked = true;
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(invoked, false, "Tool should not execute when _meta.mesh.deadlineMs is already expired");
+  assert.equal(expiredRes.result.isError, true);
+  const expiredPayload = JSON.parse(expiredRes.result.content[0].text);
+  assert.equal(expiredPayload.code, "DEADLINE_EXCEEDED");
+  assert.equal(expiredPayload.traceId, "trace-expired-1");
+
+  let abortedByDeadline = false;
+  const activeRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 91,
+      method: "tools/call",
+      params: {
+        name: "devstack_preflight",
+        arguments: {},
+        _meta: {
+          mesh: {
+            traceId: "trace-active-1",
+            hopCount: 1,
+            maxHops: 12,
+            depth: 1,
+            maxDepth: 4,
+            deadlineMs: Date.now() + 40,
+            visitedEdges: ["super-cli:super_mesh_run"],
+          },
+        },
+      },
+    },
+    {
+      preflightFn: ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              abortedByDeadline = true;
+              const err = new Error("Deadline exceeded");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true }
+          );
+        }),
+    }
+  );
+  assert.equal(abortedByDeadline, true, "Expected in-flight handler to abort when deadlineMs expires");
+  assert.equal(activeRes.result.isError, true);
+  const activePayload = JSON.parse(activeRes.result.content[0].text);
+  assert.equal(activePayload.code, "DEADLINE_EXCEEDED");
+  assert.equal(activePayload.traceId, "trace-active-1");
+});
