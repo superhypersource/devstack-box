@@ -5,24 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="csrf-token" content="__DEVSTACK_CSRF_TOKEN__" />
     <title>DevStack Studio — Container & AI Stack Builder</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <style>
-      .code-scroll::-webkit-scrollbar {
-        height: 6px;
-        width: 6px;
-      }
-      .code-scroll::-webkit-scrollbar-track {
-        background: #0f172a;
-        border-radius: 9999px;
-      }
-      .code-scroll::-webkit-scrollbar-thumb {
-        background: #334155;
-        border-radius: 9999px;
-      }
-      .code-scroll::-webkit-scrollbar-thumb:hover {
-        background: #475569;
-      }
-    </style>
+    <link rel="stylesheet" href="/studio.css" />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100">
     <header class="border-b border-slate-800 bg-slate-900/80 px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
@@ -278,6 +261,8 @@
         type: "custom", // "custom" | "pack" | "idea" | "scan"
         packId: "",
         detail: "my-devstack",
+        sourceType: "",
+        scanPath: "",
       };
 
       const ACTION_BUTTON_IDS = ["plan-btn", "generate-btn", "write-btn", "scan-btn"];
@@ -349,11 +334,13 @@
         };
       }
 
-      function clearPackState(nextType = "custom", detail = "") {
+      function clearPackState(nextType = "custom", detail = "", extra = {}) {
         activeSource = {
           type: nextType,
           packId: "",
           detail: detail || document.getElementById("project-name").value.trim() || "my-devstack",
+          sourceType: extra.sourceType || "",
+          scanPath: extra.scanPath || "",
         };
         setBuilderModeUI("custom");
         updatePortPlaceholders();
@@ -373,6 +360,8 @@
           type: "pack",
           packId,
           detail: getShortPackName(packId),
+          sourceType: "",
+          scanPath: "",
         };
         updatePortPlaceholders();
         updateActiveBundleBar();
@@ -826,6 +815,20 @@
         hideConflictBar();
         try {
           const projectName = document.getElementById("project-name").value.trim() || "my-devstack";
+          if (writeToDisk && activeSource.type === "scan") {
+            const data = await postJson("/api/scan/write", {
+              path: activeSource.scanPath,
+              projectName,
+              force,
+            });
+            if (data.files) {
+              renderFiles(data.files);
+            }
+            updateActiveBundleBar();
+            setStatus(`Written to ${data.writtenTo}`);
+            await runPreflight();
+            return;
+          }
           const isPack = activeSource.type === "pack" && Boolean(activeSource.packId);
           const ports = collectPortOverrides();
           const payload = isPack
@@ -878,6 +881,8 @@
               type: "pack",
               packId,
               detail: getShortPackName(packId),
+              sourceType: "",
+              scanPath: "",
             };
             updateActiveBundleBar();
           }
@@ -895,6 +900,7 @@
         setStatus("Write cancelled — existing files were not modified.", true);
       });
       document.getElementById("project-name").addEventListener("input", hideConflictBar);
+      document.getElementById("scan-path").addEventListener("input", hideConflictBar);
       document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
@@ -931,7 +937,10 @@
             document.getElementById("sel-backend").value = res.detected.backend;
             document.getElementById("sel-database").value = res.detected.database;
             document.getElementById("sel-ai").value = res.detected.ai;
-            clearPackState("scan", res.detected.projectName);
+            clearPackState("scan", res.path || res.detected.projectName, {
+              sourceType: res.sourceType || "local",
+              scanPath: res.path || targetPath,
+            });
             renderFiles(res.generatedFiles);
             document.getElementById("scan-results").innerHTML = `
               <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
