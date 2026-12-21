@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -28,6 +29,18 @@ import { FileConflictError, planFileWrites, safeWriteFiles } from "../src/safe-w
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve("bin/devstack.js");
+// python.org installs on Windows expose `python`/`py`, not `python3` (the
+// `python3.exe` app-execution alias is only a Microsoft Store stub).
+const PYTHON_BIN = process.platform === "win32" ? "python" : "python3";
+// POSIX shell is not on the default Windows PATH; use Git for Windows' sh when present.
+const POSIX_SH =
+  process.platform === "win32"
+    ? [
+        process.env.SHELL,
+        path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "sh.exe"),
+        path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "bin", "sh.exe"),
+      ].find((candidate) => candidate && existsSync(candidate)) || "sh"
+    : "sh";
 
 test("generateStackFiles builds Bootstrap + Express + Postgres + Ollama stack", () => {
   const files = generateStackFiles({
@@ -502,13 +515,22 @@ test("Browser Studio enforces Host, Origin, Content-Type, CSRF token, and body s
   }
 });
 
-test("Browser Studio sandboxes disk writes under defaultOutDir and protects non-empty folders", async () => {
+test("Browser Studio sandboxes disk writes under defaultOutDir and protects non-empty folders", async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-sandbox-"));
   const defaultOutDir = path.join(tmpRoot, "studio-out");
   const outsideDir = path.join(tmpRoot, "outside");
   await fs.mkdir(defaultOutDir, { recursive: true });
   await fs.mkdir(outsideDir, { recursive: true });
-  await fs.symlink(outsideDir, path.join(defaultOutDir, "escape-link"));
+  try {
+    await fs.symlink(outsideDir, path.join(defaultOutDir, "escape-link"));
+  } catch (err) {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+    if (process.platform === "win32" && err?.code === "EPERM") {
+      t.skip("Creating symlinks on Windows requires Developer Mode or elevated privileges");
+      return;
+    }
+    throw err;
+  }
 
   const server = createStudioServer(defaultOutDir);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -686,6 +708,41 @@ test("devstack-box MCP server handles initialize, ping, notifications, errors, t
   const initRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize" });
   assert.equal(initRes.result.protocolVersion, "2025-03-26");
   assert.equal(initRes.result.serverInfo.name, "devstack-box");
+  assert.ok(initRes.result.capabilities.logging, "initialize advertises logging capability");
+
+  const setLevelRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "logging/setLevel",
+    params: { level: "info" },
+  });
+  assert.deepEqual(setLevelRes, { jsonrpc: "2.0", id: 11, result: {} });
+  const badLevelRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 12,
+    method: "logging/setLevel",
+    params: { level: "loud" },
+  });
+  assert.equal(badLevelRes.error.code, -32602);
+
+  const progressEvents = [];
+  const progressCallRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: {
+        name: "devstack_plan_idea",
+        arguments: { idea: "Offline Hindi clinic doctor AI" },
+        _meta: { progressToken: "tok-1" },
+      },
+    },
+    { emitProgress: (p) => progressEvents.push(p) }
+  );
+  assert.equal(progressCallRes.result.isError, false);
+  assert.equal(progressEvents.length, 2);
+  assert.equal(progressEvents[0].progressToken, "tok-1");
+  assert.equal(progressEvents[1].progress, 2);
 
   const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" });
   assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
@@ -976,7 +1033,7 @@ for path in sys.argv[1:]:
             if getattr(node.exc.func, "id", None) == "RuntimeError":
                 raise AssertionError(f"Injected raise in {path}")
 `;
-    await execFileAsync("python3", ["-c", pyCheck, clinicPy, coachingPy]);
+    await execFileAsync(PYTHON_BIN, ["-c", pyCheck, clinicPy, coachingPy]);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
@@ -1097,7 +1154,7 @@ test("business packs handle trailing backslashes, Unicode line separators, non-s
 
     await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanJs]);
     await execFileAsync(process.execPath, ["--check", filesToCheck.dukaanEdgeJs]);
-    await execFileAsync("python3", [
+    await execFileAsync(PYTHON_BIN, [
       "-c",
       "import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding='utf-8').read(), filename=p)\n",
       filesToCheck.clinicPy,
@@ -1642,7 +1699,7 @@ test("universal-ai, clinic-box, and coaching-box share canonical FastAPI Ollama 
       await fs.writeFile(filePath, mainPy, "utf8");
       paths.push(filePath);
     }
-    await execFileAsync("python3", [
+    await execFileAsync(PYTHON_BIN, [
       "-c",
       'import ast, sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p, encoding="utf-8").read(), filename=p)\n',
       ...paths,
@@ -1763,7 +1820,7 @@ test("generateStackFiles emits db/migrate.sh, db/migrations/, Compose mounts, an
     });
     const scriptPath = path.join(tmpDir, "migrate.sh");
     await fs.writeFile(scriptPath, pgFiles["db/migrate.sh"], "utf8");
-    await execFileAsync("sh", ["-n", scriptPath]);
+    await execFileAsync(POSIX_SH, ["-n", scriptPath]);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
