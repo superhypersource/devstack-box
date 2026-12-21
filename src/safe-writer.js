@@ -104,15 +104,43 @@ export async function safeWriteFiles(targetDir, files, { force = false, dryRun =
     throw new FileConflictError(resolvedTargetDir, conflicts, plan);
   }
 
-  const written = [];
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.resolve(resolvedTargetDir, relPath);
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, content, "utf8");
-    if (relPath.endsWith(".sh")) {
-      await fs.chmod(fullPath, 0o755);
+  let targetExists = false;
+  try {
+    await fs.lstat(resolvedTargetDir);
+    targetExists = true;
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      throw err;
     }
-    written.push(relPath);
+  }
+
+  const parentDir = path.dirname(resolvedTargetDir);
+  await fs.mkdir(parentDir, { recursive: true });
+  const stagingDir = await fs.mkdtemp(path.join(parentDir, ".devstack-stage-"));
+  const written = [];
+  try {
+    for (const [relPath, content] of Object.entries(files)) {
+      const stagedPath = path.resolve(stagingDir, relPath);
+      await fs.mkdir(path.dirname(stagedPath), { recursive: true });
+      await fs.writeFile(stagedPath, content, "utf8");
+      if (relPath.endsWith(".sh")) {
+        await fs.chmod(stagedPath, 0o755);
+      }
+      written.push(relPath);
+    }
+
+    if (!targetExists) {
+      await fs.rename(stagingDir, resolvedTargetDir);
+    } else {
+      for (const relPath of written) {
+        const stagedPath = path.resolve(stagingDir, relPath);
+        const destPath = path.resolve(resolvedTargetDir, relPath);
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.rename(stagedPath, destPath);
+      }
+    }
+  } finally {
+    await fs.rm(stagingDir, { recursive: true, force: true });
   }
 
   return {

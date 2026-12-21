@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
@@ -51,11 +52,13 @@ Options:
   --ai-port <num>       Override host port for AI service
   --dry-run             Preview planned file actions (create, overwrite, unchanged) without writing
   --force               Overwrite existing target files without blocking
+  --rotate-secrets      Generate fresh random credentials in .env.example instead of reusing existing ones
 `;
 
 export function parseArgs(argv) {
   const args = {
     force: false,
+    rotateSecrets: false,
     dryRun: false,
     list: false,
     help: false,
@@ -72,6 +75,8 @@ export function parseArgs(argv) {
       args.list = true;
     } else if (token === "--force" || token === "-f") {
       args.force = true;
+    } else if (token === "--rotate-secrets") {
+      args.rotateSecrets = true;
     } else if (token === "--dry-run") {
       args.dryRun = true;
     } else if (token === "--ui") {
@@ -199,6 +204,15 @@ async function runInteractiveWizard(baseArgs) {
   }
 }
 
+async function readExistingEnv(targetDir) {
+  try {
+    return await fs.readFile(path.join(targetDir, ".env.example"), "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 function printDryRun(label, targetDir, plan) {
   console.log(`\nDry run (${label}) for ${targetDir} — no files written:`);
   for (const line of formatDryRunPlan(plan)) {
@@ -270,7 +284,7 @@ export async function runCli(argv) {
   }
 
   if (args.scan) {
-    const result = await scanRepository(args.scan);
+    const result = await scanRepository(args.scan, { rotateSecrets: args.rotateSecrets });
     console.log(`\nScanned: ${result.path}`);
     console.log("Detected Stack:", JSON.stringify(result.detected));
     if (result.signals.length > 0) {
@@ -294,7 +308,16 @@ export async function runCli(argv) {
     if (args.write || args.dryRun) {
       if (result.sourceType === "github") {
         const dest = path.join(path.resolve(args.out || process.cwd()), result.detected.projectName);
-        const outcome = await writeGeneratedFiles(dest, result.generatedFiles, {
+        const existingEnv = await readExistingEnv(dest);
+        const filesToWrite =
+          existingEnv && !args.rotateSecrets
+            ? generateStackFiles({
+                ...result.detected,
+                existingEnv,
+                rotateSecrets: false,
+              })
+            : result.generatedFiles;
+        const outcome = await writeGeneratedFiles(dest, filesToWrite, {
           force: args.force,
           dryRun: args.dryRun,
         });
@@ -304,20 +327,7 @@ export async function runCli(argv) {
           console.log(`\nWrote ${outcome.written.length} container files to ${dest}`);
         }
       } else {
-        const targetFiles = [
-          "docker-compose.yml",
-          ".devcontainer/devcontainer.json",
-          ".env.example",
-          "db/migrate.sh",
-          "db/migrations/001_initial.sql",
-        ];
-        const filesToWrite = {};
-        for (const rel of targetFiles) {
-          if (result.generatedFiles[rel]) {
-            filesToWrite[rel] = result.generatedFiles[rel];
-          }
-        }
-        const outcome = await writeGeneratedFiles(result.path, filesToWrite, {
+        const outcome = await writeGeneratedFiles(result.path, result.generatedFiles, {
           force: args.force,
           dryRun: args.dryRun,
         });
@@ -339,15 +349,18 @@ export async function runCli(argv) {
 
   if (args.pack) {
     const projectName = args.name || args.pack;
+    const outBase = path.resolve(args.out || process.cwd());
+    const targetDir = path.join(outBase, projectName);
+    const existingEnv = await readExistingEnv(targetDir);
     const files = generateBusinessPackFiles({
       packId: args.pack,
       projectName,
       brandName: args.brand,
       contact: args.phone,
       ports: portOverrides,
+      existingEnv,
+      rotateSecrets: args.rotateSecrets,
     });
-    const outBase = path.resolve(args.out || process.cwd());
-    const targetDir = path.join(outBase, projectName);
     const outcome = await writeGeneratedFiles(targetDir, files, {
       force: args.force,
       dryRun: args.dryRun,
@@ -410,7 +423,13 @@ export async function runCli(argv) {
 
   const outBase = path.resolve(args.out || process.cwd());
   const targetDir = path.join(outBase, selection.projectName);
-  const files = generateStackFiles({ ...selection, ports: portOverrides });
+  const existingEnv = await readExistingEnv(targetDir);
+  const files = generateStackFiles({
+    ...selection,
+    ports: portOverrides,
+    existingEnv,
+    rotateSecrets: args.rotateSecrets,
+  });
   const outcome = await writeGeneratedFiles(targetDir, files, {
     force: args.force,
     dryRun: args.dryRun,
