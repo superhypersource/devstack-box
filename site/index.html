@@ -19,30 +19,31 @@
     />
     <meta property="og:url" content="https://superhypersource.github.io/devstack-box/" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="./tokens.css" />
   </head>
-  <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
-    <header class="border-b border-zinc-800 bg-zinc-900/70">
+  <body class="min-h-screen shs-surface-void shs-text-primary antialiased">
+    <header class="border-b shs-border shs-surface-glass">
       <div class="mx-auto max-w-5xl px-6 py-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <span class="text-xs font-mono uppercase tracking-wider text-sky-400">superhypersource</span>
-          <h1 class="text-2xl font-bold tracking-tight text-white">devstack-box</h1>
+          <span class="text-xs font-mono uppercase tracking-wider shs-accent">superhypersource</span>
+          <h1 class="text-2xl font-bold tracking-tight shs-text-primary">devstack-box</h1>
         </div>
         <div class="flex flex-wrap gap-3 text-sm">
           <a
             href="https://github.com/superhypersource/devstack-box"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-sky-500"
+            class="rounded-lg border shs-border-strong shs-surface-card px-3.5 py-1.5 font-medium hover:border-sky-400"
           >
             GitHub Repo
           </a>
           <a
             href="https://superhypersource.github.io/repostitch/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-violet-500"
+            class="rounded-lg border shs-border-strong shs-surface-card px-3.5 py-1.5 font-medium hover:border-violet-400"
           >
             RepoStitch
           </a>
           <a
             href="https://superhypersource.github.io/super-cli/"
-            class="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 font-medium hover:border-emerald-500"
+            class="rounded-lg border shs-border-strong shs-surface-card px-3.5 py-1.5 font-medium hover:border-emerald-400"
           >
             Super CLI
           </a>
@@ -52,10 +53,10 @@
 
     <main class="mx-auto max-w-5xl px-6 py-10 space-y-10">
       <section class="space-y-4">
-        <h2 class="text-3xl sm:text-4xl font-bold text-white">
+        <h2 class="text-3xl sm:text-4xl font-bold shs-text-primary">
           Turn Ideas, Repos &amp; Business Packs into Ready-to-Run Containers.
         </h2>
-        <p class="max-w-3xl text-zinc-400">
+        <p class="max-w-3xl shs-text-secondary">
           Zero-dependency Node.js CLI, JSON-RPC 2.0 MCP server, and local Browser Studio that generates
           <code class="text-sky-300">docker-compose.yml</code>, <code class="text-sky-300">.devcontainer/devcontainer.json</code>,
           and starter code for Web, Backend, Database, and Local AI stacks.
@@ -63,16 +64,16 @@
       </section>
 
       <section class="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-4">
-          <h3 class="text-lg font-semibold text-sky-400">Interactive Preset &amp; Pack Explorer</h3>
+        <div class="rounded-xl border shs-border shs-surface-card p-6 space-y-4">
+          <h3 class="text-lg font-semibold shs-accent">Interactive Preset &amp; Pack Explorer</h3>
           <div class="flex flex-wrap gap-2" id="preset-buttons"></div>
-          <pre id="cli-preview" class="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs font-mono text-emerald-300 overflow-x-auto"></pre>
-          <p id="pack-desc" class="text-sm text-zinc-400"></p>
+          <pre id="cli-preview" class="rounded-lg border shs-border shs-surface-void p-3 text-xs font-mono text-emerald-300 overflow-x-auto"></pre>
+          <p id="pack-desc" class="text-sm shs-text-muted"></p>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 space-y-3">
+        <div class="rounded-xl border shs-border shs-surface-card p-6 space-y-3">
           <h3 class="text-lg font-semibold text-violet-400">Included Capabilities</h3>
-          <ul class="space-y-2 text-sm text-zinc-300 list-disc pl-5">
+          <ul class="space-y-2 text-sm shs-text-secondary list-disc pl-5">
             <li><strong>Idea Mode (<code>--idea</code>):</strong> Translates English/Hinglish app ideas into full Docker stacks.</li>
             <li><strong>Universal AI Kit (<code>universal-ai</code>):</strong> Tailwind Chat UI + FastAPI + Ollama Local LLM.</li>
             <li><strong>Business-in-a-Box Packs:</strong> White-label <code>clinic-box</code>, <code>dukaan-box</code>, and <code>coaching-box</code>.</li>
@@ -115,7 +116,7 @@
             "rounded-lg px-3 py-1.5 text-xs font-mono border " +
             (b.dataset.id === item.id
               ? "border-sky-400 bg-sky-500/20 text-sky-300"
-              : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-500");
+              : "shs-border-strong shs-surface-void shs-text-secondary hover:border-sky-400");
         });
       }
       ITEMS.forEach((item) => {
