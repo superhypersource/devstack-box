@@ -8,6 +8,8 @@ Modular Docker, DevContainer, Idea-to-Stack, Business Pack, Browser Studio, and 
 
 ```bash
 npm test
+# Preview GitHub Actions annotations and step summary locally:
+GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=/tmp/devstack-box-summary.md npm test
 node ./bin/devstack.js --help
 ```
 
