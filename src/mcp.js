@@ -336,8 +336,22 @@ export async function handleMcpMessage(raw, options = {}) {
     case "ping":
       return ok(id, {});
 
-    case "logging/setLevel":
+    case "logging/setLevel": {
+      const validLevels = new Set([
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "critical",
+        "alert",
+        "emergency",
+      ]);
+      if (typeof params.level !== "string" || !validLevels.has(params.level)) {
+        return err(id, -32602, `Invalid log level: ${String(params.level)}`);
+      }
       return ok(id, {});
+    }
 
     case "tools/list":
       return ok(id, { tools: DEVSTACK_MCP_TOOLS });
@@ -376,15 +390,19 @@ export async function handleMcpMessage(raw, options = {}) {
 
       const emitProgress = (progress, total, message) => {
         if (progressToken === undefined || signal?.aborted) return;
+        const progressParams = {
+          progressToken,
+          progress,
+          ...(typeof total === "number" ? { total } : {}),
+          ...(typeof message === "string" ? { message } : {}),
+        };
+        if (typeof options.emitProgress === "function") {
+          options.emitProgress(progressParams);
+        }
         options.sendNotification?.({
           jsonrpc: "2.0",
           method: "notifications/progress",
-          params: {
-            progressToken,
-            progress,
-            ...(typeof total === "number" ? { total } : {}),
-            ...(typeof message === "string" ? { message } : {}),
-          },
+          params: progressParams,
         });
       };
 
