@@ -23,6 +23,11 @@ jobs:
       cache-npm: false
       test-command: 'npm test'
       extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
+      run-design-system-verify: true
+      check-hardcoded-hex: true
+      design-tokens-map: |
+        design/tokens.css=static/devstack-box.tokens.css
+        site/tokens.css=static/devstack-box.tokens.css
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
