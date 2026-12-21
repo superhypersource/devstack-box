@@ -72,6 +72,7 @@ const DB_COMPOSE_SPECS = {
       "postgres_data:/var/lib/postgresql/data",
       "./db/migrations:/db/migrations:ro",
       "./db/migrate.sh:/db/migrate.sh:ro",
+      "./db/migrations:/docker-entrypoint-initdb.d:ro",
     ],
     healthcheck: [
       'test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]',
@@ -305,6 +306,13 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
 
   const backendEnv = [];
+  if (database.id === "postgres") {
+    backendEnv.push("DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}");
+  } else if (database.id === "mongodb") {
+    backendEnv.push("MONGO_URI: ${MONGO_URI:?Set MONGO_URI in .env}");
+  } else if (database.id === "redis") {
+    backendEnv.push("REDIS_URL: ${REDIS_URL:?Set REDIS_URL in .env}");
+  }
   if (ai.id === "ollama") {
     backendEnv.push(
       `OLLAMA_BASE_URL: \${OLLAMA_BASE_URL:-http://ollama:${ai.containerPort}}`,
