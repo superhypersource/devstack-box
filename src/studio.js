@@ -7,16 +7,23 @@ import { PRESETS, STACK_OPTIONS } from "./catalog.js";
 import { generateStackFiles } from "./generators.js";
 import { createHttpLifecycle, formatServerBindError } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
+import {
+  assertNoSymlinkEscape,
+  isPathInside,
+  resolveAllowedRoots,
+  resolveRealPathWithFallback,
+} from "./path-guard.js";
 import { planStackFromIdea } from "./planner.js";
-import { runPreflightChecks } from "./preflight.js";
-import { FileConflictError, safeWriteFiles } from "./safe-writer.js";
-import { scanRepository } from "./scanner.js";
+import { MAX_PREFLIGHT_PORTS, runPreflightChecks, validatePreflightPorts } from "./preflight.js";
+import { FileConflictError, planFileWrites, safeWriteFiles } from "./safe-writer.js";
+import { resolveGitHubCloneUrl, scanRepository } from "./scanner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, "studio-ui.html");
 const CSRF_TOKEN_PLACEHOLDER = "__DEVSTACK_CSRF_TOKEN__";
 const CSRF_HEADER_NAME = "x-devstack-csrf";
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
+const DEFAULT_CONFIRM_TOKEN_TTL_MS = 5 * 60 * 1000;
 const SAFE_PROJECT_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 
 class HttpError extends Error {
@@ -137,35 +144,55 @@ function validateProjectName(rawName) {
   return projectName;
 }
 
-function isPathInside(parentDir, candidatePath, { allowEqual = false } = {}) {
-  const rel = path.relative(parentDir, candidatePath);
-  if (rel === "") return allowEqual;
-  return !rel.startsWith("..") && !path.isAbsolute(rel);
+function computeConflictDigest(conflicts) {
+  const normalized = [...conflicts].sort();
+  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
 }
 
-async function resolveRealPathWithFallback(targetPath) {
-  const resolved = path.resolve(targetPath);
-  const trailingSegments = [];
-  let current = resolved;
+function issueConfirmToken(secret, realTargetDir, conflicts, nowMs, ttlMs) {
+  const payload = {
+    dir: realTargetDir,
+    digest: computeConflictDigest(conflicts),
+    exp: nowMs + ttlMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sigB64 = crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sigB64}`;
+}
 
-  while (true) {
-    try {
-      const realCurrent = await fs.realpath(current);
-      return trailingSegments.length > 0
-        ? path.join(realCurrent, ...trailingSegments.reverse())
-        : realCurrent;
-    } catch (err) {
-      if (err.code !== "ENOENT") {
-        throw err;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return resolved;
-      }
-      trailingSegments.push(path.basename(current));
-      current = parent;
-    }
+function verifyConfirmToken(secret, token, realTargetDir, conflicts, nowMs) {
+  if (typeof token !== "string" || !token.includes(".")) {
+    return { ok: false, reason: "missing or malformed confirmation token" };
   }
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { ok: false, reason: "malformed confirmation token" };
+  }
+  const [payloadB64, providedSig] = parts;
+  const expectedSig = crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return { ok: false, reason: "invalid confirmation token signature" };
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+  } catch {
+    return { ok: false, reason: "unreadable confirmation token payload" };
+  }
+
+  if (typeof payload?.exp !== "number" || !Number.isFinite(payload.exp) || nowMs > payload.exp) {
+    return { ok: false, reason: "confirmation token has expired" };
+  }
+  if (payload.dir !== realTargetDir) {
+    return { ok: false, reason: "confirmation token does not match target directory" };
+  }
+  if (payload.digest !== computeConflictDigest(conflicts)) {
+    return { ok: false, reason: "confirmation token does not match current conflicting files" };
+  }
+  return { ok: true };
 }
 
 async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
@@ -198,7 +225,19 @@ async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
   return { realRootDir, baseDir: candidateReal };
 }
 
-async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files, { force = false } = {}) {
+async function writeBundle(
+  defaultOutDir,
+  requestedOutDir,
+  rawProjectName,
+  files,
+  {
+    force = false,
+    confirmToken = null,
+    confirmSecret,
+    confirmTokenTtlMs = DEFAULT_CONFIRM_TOKEN_TTL_MS,
+    nowFn = () => Date.now(),
+  } = {}
+) {
   const projectName = validateProjectName(rawProjectName);
   const { realRootDir, baseDir } = await resolveSandboxedBaseDir(defaultOutDir, requestedOutDir);
 
@@ -226,17 +265,36 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
   }
 
   for (const relPath of Object.keys(files)) {
-    const fullPath = path.resolve(realTargetDir, relPath);
-    if (!isPathInside(realTargetDir, fullPath, { allowEqual: false })) {
-      throw new HttpError(400, `Invalid generated file path "${relPath}"`);
+    try {
+      await assertNoSymlinkEscape(realTargetDir, relPath, {
+        allowEqual: false,
+        rejectTargetSymlink: true,
+        label: relPath,
+      });
+    } catch (err) {
+      throw new HttpError(400, err.message);
     }
-    const realFileParent = await resolveRealPathWithFallback(path.dirname(fullPath));
-    if (!isPathInside(realTargetDir, realFileParent, { allowEqual: true })) {
-      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
+  }
+
+  const { conflicts } = await planFileWrites(realTargetDir, files);
+  if (conflicts.length > 0) {
+    const nowMs = nowFn();
+    if (force !== true) {
+      const token = issueConfirmToken(confirmSecret, realTargetDir, conflicts, nowMs, confirmTokenTtlMs);
+      throw new HttpError(
+        409,
+        `Target directory "${projectName}" has existing files (${conflicts.join(", ")}). Confirm overwrite to replace them.`,
+        { code: "DIR_NOT_EMPTY", conflicts, confirmToken: token }
+      );
     }
-    const realFilePath = await resolveRealPathWithFallback(fullPath);
-    if (!isPathInside(realTargetDir, realFilePath, { allowEqual: false })) {
-      throw new HttpError(400, `Resolved file path "${relPath}" escapes target directory`);
+    const verified = verifyConfirmToken(confirmSecret, confirmToken, realTargetDir, conflicts, nowMs);
+    if (!verified.ok) {
+      const freshToken = issueConfirmToken(confirmSecret, realTargetDir, conflicts, nowMs, confirmTokenTtlMs);
+      throw new HttpError(
+        403,
+        `Overwrite confirmation failed: ${verified.reason}.`,
+        { code: "INVALID_CONFIRM_TOKEN", conflicts, confirmToken: freshToken }
+      );
     }
   }
 
@@ -244,10 +302,17 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
     await safeWriteFiles(realTargetDir, files, { force: force === true });
   } catch (err) {
     if (err instanceof FileConflictError) {
+      const token = issueConfirmToken(
+        confirmSecret,
+        realTargetDir,
+        err.conflicts,
+        nowFn(),
+        confirmTokenTtlMs
+      );
       throw new HttpError(
         409,
         `Target directory "${projectName}" has existing files (${err.conflicts.join(", ")}). Confirm overwrite to replace them.`,
-        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts }
+        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts, confirmToken: token }
       );
     }
     throw err;
@@ -256,15 +321,32 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
   return realTargetDir;
 }
 
+function validateOptionalPortOverride(value, label) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new HttpError(400, `Invalid ${label} port "${value}". Expected an integer between 1 and 65535.`);
+  }
+  return num;
+}
+
 function buildPreflightInputFromQuery(searchParams) {
   const portsParam = searchParams.get("ports");
   if (portsParam) {
-    const ports = portsParam
+    const rawPorts = portsParam
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean)
       .map((item) => Number(item));
-    return { ports };
+    try {
+      const validated = validatePreflightPorts(rawPorts, {
+        maxPorts: MAX_PREFLIGHT_PORTS,
+        strict: true,
+      });
+      return { ports: validated.map((entry) => entry.port) };
+    } catch (err) {
+      throw new HttpError(400, err.message, { code: err.code || "INVALID_PORTS" });
+    }
   }
 
   const frontend = searchParams.get("frontend");
@@ -273,12 +355,17 @@ function buildPreflightInputFromQuery(searchParams) {
   const ai = searchParams.get("ai");
   if (frontend || backend || database || ai) {
     const ports = {};
-    if (searchParams.get("frontendPort")) ports.frontend = searchParams.get("frontendPort");
-    if (searchParams.get("backendPort")) ports.backend = searchParams.get("backendPort");
-    if (searchParams.get("databasePort") || searchParams.get("dbPort")) {
-      ports.database = searchParams.get("databasePort") || searchParams.get("dbPort");
-    }
-    if (searchParams.get("aiPort")) ports.ai = searchParams.get("aiPort");
+    const fePort = validateOptionalPortOverride(searchParams.get("frontendPort"), "frontend");
+    const bePort = validateOptionalPortOverride(searchParams.get("backendPort"), "backend");
+    const dbPort = validateOptionalPortOverride(
+      searchParams.get("databasePort") || searchParams.get("dbPort"),
+      "database"
+    );
+    const aiPort = validateOptionalPortOverride(searchParams.get("aiPort"), "ai");
+    if (fePort !== undefined) ports.frontend = fePort;
+    if (bePort !== undefined) ports.backend = bePort;
+    if (dbPort !== undefined) ports.database = dbPort;
+    if (aiPort !== undefined) ports.ai = aiPort;
     return {
       selection: {
         frontend: frontend || "none",
@@ -294,16 +381,36 @@ function buildPreflightInputFromQuery(searchParams) {
 
 function buildPreflightInputFromBody(body) {
   if (Array.isArray(body.ports)) {
-    return { ports: body.ports };
+    try {
+      const validated = validatePreflightPorts(body.ports, {
+        maxPorts: MAX_PREFLIGHT_PORTS,
+        strict: true,
+      });
+      return { ports: validated.map((entry) => entry.port) };
+    } catch (err) {
+      throw new HttpError(400, err.message, { code: err.code || "INVALID_PORTS" });
+    }
   }
   if (body.frontend || body.backend || body.database || body.ai) {
+    let ports;
+    if (body.ports && typeof body.ports === "object") {
+      ports = {};
+      const fePort = validateOptionalPortOverride(body.ports.frontend, "frontend");
+      const bePort = validateOptionalPortOverride(body.ports.backend, "backend");
+      const dbPort = validateOptionalPortOverride(body.ports.database ?? body.ports.db, "database");
+      const aiPort = validateOptionalPortOverride(body.ports.ai, "ai");
+      if (fePort !== undefined) ports.frontend = fePort;
+      if (bePort !== undefined) ports.backend = bePort;
+      if (dbPort !== undefined) ports.database = dbPort;
+      if (aiPort !== undefined) ports.ai = aiPort;
+    }
     return {
       selection: {
         frontend: body.frontend || "none",
         backend: body.backend || "none",
         database: body.database || "none",
         ai: body.ai || "none",
-        ports: body.ports && typeof body.ports === "object" ? body.ports : undefined,
+        ports,
       },
     };
   }
@@ -315,11 +422,18 @@ function buildPreflightInputFromBody(body) {
  */
 export function createStudioServer(defaultOutDir = process.cwd(), options = {}) {
   const csrfToken = crypto.randomBytes(32).toString("hex");
+  const confirmSecret = crypto.randomBytes(32);
+  const confirmTokenTtlMs =
+    Number.isInteger(options.confirmTokenTtlMs) && options.confirmTokenTtlMs > 0
+      ? options.confirmTokenTtlMs
+      : DEFAULT_CONFIRM_TOKEN_TTL_MS;
+  const nowFn = typeof options.nowFn === "function" ? options.nowFn : () => Date.now();
   const maxBodyBytes =
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
   const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+  const scanFn = typeof options.scanFn === "function" ? options.scanFn : scanRepository;
   const isDraining = typeof options.isDraining === "function" ? options.isDraining : () => false;
 
   const server = http.createServer(async (req, res) => {
@@ -398,9 +512,35 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
       if (req.method === "POST" && url.pathname === "/api/scan") {
         validatePostRequest(req, host, csrfToken);
         const body = await readJsonBody(req, maxBodyBytes);
-        const result = await scanRepository(body.path);
-        sendJson(res, 200, result);
-        return;
+        if (typeof body.path !== "string" || !body.path.trim()) {
+          throw new HttpError(400, "Missing or invalid scan path");
+        }
+        const allowRemoteClone = body.allowRemoteClone === true;
+        if (resolveGitHubCloneUrl(body.path) && !allowRemoteClone) {
+          throw new HttpError(
+            403,
+            "Remote GitHub scanning/cloning requires explicit opt-in (allowRemoteClone: true).",
+            { code: "REMOTE_CLONE_DENIED" }
+          );
+        }
+        const allowedRoots = await resolveAllowedRoots(
+          options.allowedScanRoots ?? process.env.DEVSTACK_SCAN_ROOTS,
+          defaultOutDir
+        );
+        try {
+          const result = await scanFn(body.path, {
+            allowedRoots,
+            requireRemoteOptIn: true,
+            allowRemoteClone,
+          });
+          sendJson(res, 200, result);
+          return;
+        } catch (scanErr) {
+          if (scanErr?.code === "SCAN_ROOT_DENIED" || scanErr?.code === "REMOTE_CLONE_DENIED") {
+            throw new HttpError(403, scanErr.message, { code: scanErr.code });
+          }
+          throw scanErr;
+        }
       }
 
       if (req.method === "POST" && url.pathname === "/api/generate") {
@@ -437,7 +577,13 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
             body.outDir,
             projectName,
             files,
-            { force: body.force === true || body.overwrite === true }
+            {
+              force: body.force === true || body.overwrite === true,
+              confirmToken: body.confirmToken,
+              confirmSecret,
+              confirmTokenTtlMs,
+              nowFn,
+            }
           );
         }
         sendJson(res, 200, { files, writtenTo });

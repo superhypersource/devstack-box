@@ -5,6 +5,79 @@ import { STACK_OPTIONS, findOption } from "./catalog.js";
 import { runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
+export const MAX_PREFLIGHT_PORTS = 16;
+export const DEFAULT_PORT_PROBE_CONCURRENCY = 4;
+
+/**
+ * Validate and deduplicate a list of port entries, enforcing the maximum port cap.
+ */
+export function validatePreflightPorts(
+  ports,
+  { maxPorts = MAX_PREFLIGHT_PORTS, strict = false } = {}
+) {
+  if (!Array.isArray(ports)) {
+    const err = new Error("Expected ports to be an array.");
+    err.code = "INVALID_PORTS";
+    throw err;
+  }
+
+  if (ports.length > maxPorts) {
+    const err = new Error(
+      `Too many ports requested (${ports.length}). Maximum allowed is ${maxPorts}.`
+    );
+    err.code = "PORT_LIMIT_EXCEEDED";
+    throw err;
+  }
+
+  const deduped = [];
+  const seenPorts = new Set();
+  for (const entry of ports) {
+    const normalized = normalizePortEntry(entry);
+    if (!Number.isInteger(normalized.port) || normalized.port < 1 || normalized.port > 65535) {
+      if (strict) {
+        const err = new Error(
+          `Invalid port "${entry?.port ?? entry}". Expected an integer between 1 and 65535.`
+        );
+        err.code = "INVALID_PORTS";
+        throw err;
+      }
+      deduped.push(normalized);
+      continue;
+    }
+    if (seenPorts.has(normalized.port)) {
+      continue;
+    }
+    seenPorts.add(normalized.port);
+    deduped.push(normalized);
+  }
+
+  if (deduped.length > maxPorts) {
+    const err = new Error(
+      `Too many unique ports requested (${deduped.length}). Maximum allowed is ${maxPorts}.`
+    );
+    err.code = "PORT_LIMIT_EXCEEDED";
+    throw err;
+  }
+
+  return deduped;
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const limit = Math.max(1, Math.min(Number(concurrency) || DEFAULT_PORT_PROBE_CONCURRENCY, items.length || 1));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await worker(items[current], current);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
 
 async function defaultExec(cmd, args, options = {}) {
   return runBoundedCommand(cmd, args, {
@@ -433,7 +506,13 @@ export async function runPreflightChecks(options = {}) {
     execFn = defaultExec,
     checkPortFn = defaultCheckPort,
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    concurrency = DEFAULT_PORT_PROBE_CONCURRENCY,
   } = options;
+
+  let targetPorts = null;
+  if (ports !== null && ports !== undefined) {
+    targetPorts = validatePreflightPorts(ports, { maxPorts: MAX_PREFLIGHT_PORTS });
+  }
 
   const [dockerCheck, composeCheck] = await Promise.all([
     checkDockerDaemon({ execFn, timeoutMs }),
@@ -441,7 +520,6 @@ export async function runPreflightChecks(options = {}) {
   ]);
 
   let composeConfig = null;
-  let targetPorts = Array.isArray(ports) ? ports : null;
 
   if (projectDir) {
     composeConfig = await checkComposeConfig(projectDir, { execFn, timeoutMs });
@@ -460,7 +538,7 @@ export async function runPreflightChecks(options = {}) {
         }
         const extracted = extractComposePorts(composeContent, envValues);
         if (extracted.length > 0) {
-          targetPorts = extracted;
+          targetPorts = extracted.slice(0, MAX_PREFLIGHT_PORTS);
         }
       } catch {
         // Fallback to default ports below
@@ -469,11 +547,13 @@ export async function runPreflightChecks(options = {}) {
   }
 
   if (!targetPorts) {
-    targetPorts = getDefaultPreflightPorts(selection);
+    targetPorts = getDefaultPreflightPorts(selection).slice(0, MAX_PREFLIGHT_PORTS);
   }
 
-  const portResults = await Promise.all(
-    targetPorts.map((entry) => checkPortAvailability(entry, { checkPortFn }))
+  const portResults = await mapWithConcurrency(
+    targetPorts,
+    concurrency,
+    (entry) => checkPortAvailability(entry, { checkPortFn })
   );
 
   const checks = [dockerCheck, composeCheck];

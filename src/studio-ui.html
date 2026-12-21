@@ -207,6 +207,10 @@
           <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
           <input id="scan-path" type="text" placeholder="./my-project or owner/repo"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
+          <label class="flex items-center gap-2 text-xs text-slate-400 select-none cursor-pointer">
+            <input id="scan-allow-remote-clone" type="checkbox" class="rounded border-slate-600 bg-slate-900 text-sky-500 focus:ring-sky-500" />
+            <span>Allow remote GitHub clone (explicit opt-in)</span>
+          </label>
           <button id="scan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Scan Repo &amp; Build Bundle
           </button>
@@ -215,15 +219,21 @@
 
         <!-- Environment Preflight Status Panel -->
         <div id="preflight-panel" class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Environment Preflight</h2>
               <p id="preflight-summary" class="text-[11px] text-slate-400">Checking Docker, Compose, and host ports...</p>
             </div>
-            <button id="preflight-btn" type="button"
-              class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700">
-              Check Environment
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button id="auto-resolve-ports-btn" type="button"
+                class="hidden inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+                Auto-Resolve Ports
+              </button>
+              <button id="preflight-btn" type="button"
+                class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700">
+                Check Environment
+              </button>
+            </div>
           </div>
           <div id="preflight-checks" class="space-y-1.5 text-xs"></div>
           <div id="preflight-ports" class="flex flex-wrap gap-1.5 text-[11px]"></div>
@@ -268,19 +278,42 @@
     </main>
 
     <script>
+      const STUDIO_STORAGE_KEY = "devstack.studio.state.v1";
+      const MAX_PORT_AUTO_RESOLVE_ATTEMPTS = 5;
+      const ACTION_BUTTON_IDS = ["plan-btn", "generate-btn", "write-btn", "scan-btn", "auto-resolve-ports-btn"];
+
       let currentFiles = {};
       let activeFile = null;
       let catalogData = null;
       let isBusy = false;
       let copyResetTimer = null;
-      let builderMode = "custom"; // "custom" | "pack"
-      let activeSource = {
-        type: "custom", // "custom" | "pack" | "idea" | "scan"
-        packId: "",
-        detail: "my-devstack",
-      };
+      let lastPreflightReport = null;
+      let pendingConfirmToken = null;
 
-      const ACTION_BUTTON_IDS = ["plan-btn", "generate-btn", "write-btn", "scan-btn"];
+      const studioState = {
+        tab: "idea", // "idea" | "custom" | "scan"
+        builderMode: "custom", // "custom" | "pack"
+        sourceType: "custom", // "custom" | "pack" | "idea" | "scan"
+        sourceDetail: "my-devstack",
+        projectName: "my-devstack",
+        preset: "",
+        pack: "",
+        brandName: "",
+        contact: "",
+        frontend: "tailwind",
+        backend: "fastapi",
+        database: "none",
+        ai: "ollama",
+        ports: {
+          frontend: "",
+          backend: "",
+          database: "",
+          ai: "",
+        },
+        idea: "",
+        scanPath: "",
+        allowRemoteClone: false,
+      };
 
       const SOURCE_LABELS = {
         custom: "Custom Stack",
@@ -301,11 +334,132 @@
         return pack.label.split(" (")[0];
       }
 
+      function isValidOption(category, id) {
+        return Boolean((catalogData?.options?.[category] || []).some((o) => o.id === id));
+      }
+
+      function sanitizePortString(val) {
+        if (val === undefined || val === null || val === "") return "";
+        const num = Number(val);
+        if (!Number.isInteger(num) || num < 1 || num > 65535) return "";
+        return String(num);
+      }
+
+      function persistState() {
+        try {
+          window.sessionStorage.setItem(STUDIO_STORAGE_KEY, JSON.stringify(studioState));
+        } catch {
+          // Ignore storage quota or private-mode errors
+        }
+
+        try {
+          const params = new URLSearchParams();
+          params.set("tab", studioState.tab);
+          params.set("mode", studioState.builderMode);
+          params.set("source", studioState.sourceType);
+          if (studioState.projectName) params.set("project", studioState.projectName);
+          if (studioState.preset) params.set("preset", studioState.preset);
+          if (studioState.pack) params.set("pack", studioState.pack);
+          if (studioState.frontend) params.set("frontend", studioState.frontend);
+          if (studioState.backend) params.set("backend", studioState.backend);
+          if (studioState.database) params.set("database", studioState.database);
+          if (studioState.ai) params.set("ai", studioState.ai);
+          if (studioState.ports.frontend) params.set("p_fe", studioState.ports.frontend);
+          if (studioState.ports.backend) params.set("p_be", studioState.ports.backend);
+          if (studioState.ports.database) params.set("p_db", studioState.ports.database);
+          if (studioState.ports.ai) params.set("p_ai", studioState.ports.ai);
+          if (studioState.brandName) params.set("brand", studioState.brandName);
+          if (studioState.contact) params.set("contact", studioState.contact);
+          const nextHash = "#" + params.toString();
+          if (window.location.hash !== nextHash) {
+            window.history.replaceState(null, "", nextHash);
+          }
+        } catch {
+          // Ignore history errors in restricted frames
+        }
+      }
+
+      function loadPersistedState() {
+        let saved = {};
+        try {
+          const raw = window.sessionStorage.getItem(STUDIO_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              saved = parsed;
+            }
+          }
+        } catch {
+          saved = {};
+        }
+
+        const hashRaw = window.location.hash ? window.location.hash.replace(/^#/, "") : "";
+        const hashParams = hashRaw ? new URLSearchParams(hashRaw) : null;
+        const pick = (hashKey, savedVal) =>
+          hashParams && hashParams.has(hashKey) ? hashParams.get(hashKey) : savedVal;
+
+        const tab = pick("tab", saved.tab);
+        if (tab === "idea" || tab === "custom" || tab === "scan") {
+          studioState.tab = tab;
+        }
+
+        const project = pick("project", saved.projectName);
+        if (typeof project === "string" && project.trim()) {
+          studioState.projectName = project.trim();
+        }
+
+        for (const cat of ["frontend", "backend", "database", "ai"]) {
+          const val = pick(cat, saved[cat]);
+          if (typeof val === "string" && isValidOption(cat, val)) {
+            studioState[cat] = val;
+          }
+        }
+
+        studioState.ports = {
+          frontend: sanitizePortString(pick("p_fe", saved.ports?.frontend)),
+          backend: sanitizePortString(pick("p_be", saved.ports?.backend)),
+          database: sanitizePortString(pick("p_db", saved.ports?.database)),
+          ai: sanitizePortString(pick("p_ai", saved.ports?.ai)),
+        };
+
+        const brand = pick("brand", saved.brandName);
+        if (typeof brand === "string") studioState.brandName = brand;
+        const contact = pick("contact", saved.contact);
+        if (typeof contact === "string") studioState.contact = contact;
+        if (typeof saved.idea === "string") studioState.idea = saved.idea;
+        if (typeof saved.scanPath === "string") studioState.scanPath = saved.scanPath;
+        studioState.allowRemoteClone = Boolean(saved.allowRemoteClone);
+
+        const mode = pick("mode", saved.builderMode);
+        const source = pick("source", saved.sourceType);
+        const pack = pick("pack", saved.pack);
+        const preset = pick("preset", saved.preset);
+
+        if ((mode === "pack" || source === "pack") && pack && catalogData?.packs?.[pack]) {
+          studioState.builderMode = "pack";
+          studioState.sourceType = "pack";
+          studioState.pack = pack;
+          studioState.preset = "";
+          studioState.sourceDetail = getShortPackName(pack);
+        } else {
+          studioState.builderMode = "custom";
+          studioState.pack = "";
+          studioState.sourceType = source === "idea" || source === "scan" ? source : "custom";
+          if (preset && catalogData?.presets?.[preset]) {
+            studioState.preset = preset;
+            studioState.sourceDetail = catalogData.presets[preset].label.split(" (")[0];
+          } else {
+            studioState.preset = "";
+            studioState.sourceDetail = studioState.projectName || "my-devstack";
+          }
+        }
+      }
+
       function updateActiveBundleBar() {
         document.getElementById("active-bundle-source").textContent =
-          SOURCE_LABELS[activeSource.type] || "Custom Stack";
+          SOURCE_LABELS[studioState.sourceType] || "Custom Stack";
         document.getElementById("active-bundle-detail").textContent =
-          activeSource.detail || document.getElementById("project-name").value.trim() || "my-devstack";
+          studioState.sourceDetail || studioState.projectName || "my-devstack";
       }
 
       function updatePackSummary(packId) {
@@ -317,9 +471,19 @@
         document.getElementById("pack-summary-ai").textContent = getOptionLabel("ai", pack.stack.ai);
       }
 
+      function setActiveTabUI(tab) {
+        ["idea", "custom", "scan"].forEach((t) => {
+          document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
+        });
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.className =
+            "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
+            (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
+        });
+      }
+
       function setBuilderModeUI(mode) {
-        builderMode = mode === "pack" ? "pack" : "custom";
-        const isPack = builderMode === "pack";
+        const isPack = mode === "pack";
         document.getElementById("custom-stack-panel").classList.toggle("hidden", isPack);
         document.getElementById("business-pack-panel").classList.toggle("hidden", !isPack);
 
@@ -337,46 +501,137 @@
       }
 
       function getEffectiveStack() {
-        if (activeSource.type === "pack" && activeSource.packId) {
-          const pack = catalogData?.packs?.[activeSource.packId];
+        if (studioState.sourceType === "pack" && studioState.pack) {
+          const pack = catalogData?.packs?.[studioState.pack];
           if (pack?.stack) return pack.stack;
         }
         return {
-          frontend: document.getElementById("sel-frontend").value,
-          backend: document.getElementById("sel-backend").value,
-          database: document.getElementById("sel-database").value,
-          ai: document.getElementById("sel-ai").value,
+          frontend: studioState.frontend,
+          backend: studioState.backend,
+          database: studioState.database,
+          ai: studioState.ai,
         };
       }
 
-      function clearPackState(nextType = "custom", detail = "") {
-        activeSource = {
-          type: nextType,
-          packId: "",
-          detail: detail || document.getElementById("project-name").value.trim() || "my-devstack",
-        };
-        setBuilderModeUI("custom");
+      function syncDomFromState() {
+        setActiveTabUI(studioState.tab);
+        setBuilderModeUI(studioState.builderMode);
+
+        document.getElementById("project-name").value = studioState.projectName;
+        document.getElementById("preset-select").value = studioState.preset;
+        const firstPackId = Object.keys(catalogData?.packs || {})[0] || "";
+        const displayedPack = studioState.pack || document.getElementById("pack-select").value || firstPackId;
+        if (displayedPack) {
+          document.getElementById("pack-select").value = displayedPack;
+          updatePackSummary(displayedPack);
+        }
+        document.getElementById("brand-name").value = studioState.brandName;
+        document.getElementById("contact-phone").value = studioState.contact;
+        document.getElementById("sel-frontend").value = studioState.frontend;
+        document.getElementById("sel-backend").value = studioState.backend;
+        document.getElementById("sel-database").value = studioState.database;
+        document.getElementById("sel-ai").value = studioState.ai;
+
+        for (const cat of ["frontend", "backend", "database", "ai"]) {
+          document.getElementById("port-" + cat).value = studioState.ports[cat] || "";
+        }
+
+        document.getElementById("idea-input").value = studioState.idea;
+        document.getElementById("scan-path").value = studioState.scanPath;
+        document.getElementById("scan-allow-remote-clone").checked = Boolean(studioState.allowRemoteClone);
+
         updatePortPlaceholders();
         updateActiveBundleBar();
       }
 
-      function applyPackSelection(packId) {
-        const pack = catalogData?.packs?.[packId];
-        if (!pack) return false;
-        document.getElementById("pack-select").value = packId;
-        document.getElementById("preset-select").value = "";
-        document.getElementById("project-name").value = packId;
-        document.getElementById("brand-name").value = pack.defaultBrand || "";
-        document.getElementById("contact-phone").value = pack.defaultContact || "";
-        updatePackSummary(packId);
-        activeSource = {
-          type: "pack",
-          packId,
-          detail: getShortPackName(packId),
-        };
-        updatePortPlaceholders();
-        updateActiveBundleBar();
-        return true;
+      /**
+       * Unified state transition function used by sel-*, preset-select, pack-select,
+       * plan-btn, scan-btn, mode switches, and port overrides.
+       */
+      async function applyStateTransition(
+        patch = {},
+        {
+          refreshPreview = true,
+          runPreflightCheck = true,
+          files = null,
+          statusMessage = null,
+        } = {}
+      ) {
+        if (patch.tab !== undefined) studioState.tab = patch.tab;
+        if (patch.projectName !== undefined) {
+          studioState.projectName = String(patch.projectName || "").trim() || "my-devstack";
+        }
+        if (patch.frontend !== undefined) studioState.frontend = patch.frontend;
+        if (patch.backend !== undefined) studioState.backend = patch.backend;
+        if (patch.database !== undefined) studioState.database = patch.database;
+        if (patch.ai !== undefined) studioState.ai = patch.ai;
+        if (patch.brandName !== undefined) studioState.brandName = patch.brandName;
+        if (patch.contact !== undefined) studioState.contact = patch.contact;
+        if (patch.idea !== undefined) studioState.idea = patch.idea;
+        if (patch.scanPath !== undefined) studioState.scanPath = patch.scanPath;
+        if (patch.allowRemoteClone !== undefined) studioState.allowRemoteClone = Boolean(patch.allowRemoteClone);
+        if (patch.ports !== undefined) {
+          studioState.ports = {
+            frontend: sanitizePortString(patch.ports.frontend),
+            backend: sanitizePortString(patch.ports.backend),
+            database: sanitizePortString(patch.ports.database),
+            ai: sanitizePortString(patch.ports.ai),
+          };
+        }
+
+        if (patch.sourceType === "pack" || patch.builderMode === "pack") {
+          const nextPack = patch.pack || studioState.pack || Object.keys(catalogData?.packs || {})[0] || "";
+          studioState.builderMode = "pack";
+          studioState.sourceType = "pack";
+          studioState.pack = nextPack;
+          studioState.preset = "";
+          studioState.sourceDetail = patch.sourceDetail || getShortPackName(nextPack) || studioState.projectName;
+        } else if (
+          patch.sourceType === "custom" ||
+          patch.sourceType === "idea" ||
+          patch.sourceType === "scan" ||
+          patch.builderMode === "custom"
+        ) {
+          studioState.builderMode = "custom";
+          studioState.sourceType = patch.sourceType || "custom";
+          studioState.pack = "";
+          if (patch.preset !== undefined) {
+            studioState.preset = patch.preset;
+          } else if (studioState.sourceType !== "custom") {
+            studioState.preset = "";
+          }
+          studioState.sourceDetail =
+            patch.sourceDetail ||
+            (studioState.preset && catalogData?.presets?.[studioState.preset]
+              ? catalogData.presets[studioState.preset].label.split(" (")[0]
+              : studioState.projectName);
+        } else {
+          if (patch.preset !== undefined) studioState.preset = patch.preset;
+          if (patch.pack !== undefined) studioState.pack = patch.pack;
+          if (patch.sourceDetail !== undefined) studioState.sourceDetail = patch.sourceDetail;
+        }
+
+        hideConflictBar();
+        syncDomFromState();
+        persistState();
+
+        if (files) {
+          renderFiles(files);
+          if (statusMessage) setStatus(statusMessage);
+          if (runPreflightCheck) {
+            await runPreflight();
+          }
+          return;
+        }
+
+        if (refreshPreview) {
+          await executeGenerate(false);
+          return;
+        }
+
+        if (runPreflightCheck) {
+          await runPreflight();
+        }
       }
 
       function setStatus(msg, isError = false) {
@@ -477,13 +732,15 @@
         const list = document.getElementById("conflict-list");
         bar.classList.add("hidden");
         list.textContent = "";
+        pendingConfirmToken = null;
       }
 
-      function showConflictBar(conflicts, message) {
+      function showConflictBar(conflicts, message, confirmToken = null) {
         const bar = document.getElementById("conflict-bar");
         const title = document.getElementById("conflict-title");
         const list = document.getElementById("conflict-list");
         list.textContent = "";
+        pendingConfirmToken = confirmToken || null;
 
         const items = Array.isArray(conflicts) ? conflicts : [];
         title.textContent =
@@ -603,22 +860,18 @@
 
       document.querySelectorAll(".tab-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const tab = btn.dataset.tab;
-          ["idea", "custom", "scan"].forEach((t) => {
-            document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
-          });
-          document.querySelectorAll(".tab-btn").forEach((b) => {
-            b.className = "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
-              (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
-          });
+          applyStateTransition(
+            { tab: btn.dataset.tab },
+            { refreshPreview: false, runPreflightCheck: false }
+          );
         });
       });
 
       function collectPortOverrides() {
         const ports = {};
         for (const key of ["frontend", "backend", "database", "ai"]) {
-          const val = document.getElementById("port-" + key).value.trim();
-          if (val !== "") {
+          const val = studioState.ports[key];
+          if (val !== "" && val !== undefined) {
             ports[key] = Number(val);
           }
         }
@@ -637,10 +890,41 @@
         }
       }
 
+      function mapPortEntryToCategory(portEntry, effectiveStack) {
+        const envVar = String(portEntry?.envVar || "").toUpperCase();
+        const label = String(portEntry?.label || "").toLowerCase();
+        if (envVar === "FRONTEND_PORT" || label === "frontend") return "frontend";
+        if (envVar === "BACKEND_PORT" || label === "backend") return "backend";
+        if (
+          envVar === "POSTGRES_PORT" ||
+          envVar === "MONGO_PORT" ||
+          envVar === "REDIS_PORT" ||
+          label === "database" ||
+          (effectiveStack.database && label === effectiveStack.database)
+        ) {
+          return "database";
+        }
+        if (
+          envVar === "OLLAMA_PORT" ||
+          envVar === "CHROMA_PORT" ||
+          envVar === "AI_PORT" ||
+          label === "ai" ||
+          (effectiveStack.ai && label === effectiveStack.ai)
+        ) {
+          return "ai";
+        }
+        return null;
+      }
+
       function renderPreflight(report) {
+        lastPreflightReport = report;
         const summaryEl = document.getElementById("preflight-summary");
         summaryEl.textContent = report.summary || "";
         summaryEl.className = "text-[11px] " + (report.ok ? "text-emerald-400" : "text-amber-300");
+
+        const autoResolveBtn = document.getElementById("auto-resolve-ports-btn");
+        const hasPortConflict = (report.ports || []).some((p) => !p.available);
+        autoResolveBtn.classList.toggle("hidden", !hasPortConflict);
 
         const checksEl = document.getElementById("preflight-checks");
         checksEl.replaceChildren();
@@ -703,10 +987,77 @@
             ports: collectPortOverrides(),
           });
           renderPreflight(report);
+          return report;
         } catch (err) {
           summaryEl.textContent = "Preflight error: " + err.message;
           summaryEl.className = "text-[11px] text-rose-400";
+          return null;
         }
+      }
+
+      async function autoResolvePorts() {
+        const autoResolveBtn = document.getElementById("auto-resolve-ports-btn");
+        await withLoading(autoResolveBtn, "Resolving...", async () => {
+          const report = lastPreflightReport || (await runPreflight());
+          if (!report || !Array.isArray(report.ports)) return;
+
+          const effectiveStack = getEffectiveStack();
+          const conflicting = report.ports.filter((p) => !p.available);
+          if (conflicting.length === 0) {
+            setStatus("All host ports are already available.");
+            return;
+          }
+
+          const usedPorts = new Set(
+            report.ports.map((p) => Number(p.port)).filter((n) => Number.isInteger(n))
+          );
+          const nextPorts = { ...studioState.ports };
+          const resolvedSummaries = [];
+          const unresolvedSummaries = [];
+
+          for (const entry of conflicting) {
+            const category = mapPortEntryToCategory(entry, effectiveStack);
+            if (!category) continue;
+            const basePort = Number(entry.port);
+            if (!Number.isInteger(basePort) || basePort < 1 || basePort > 65535) continue;
+
+            let foundPort = null;
+            let candidate = basePort;
+            for (let attempt = 1; attempt <= MAX_PORT_AUTO_RESOLVE_ATTEMPTS; attempt += 1) {
+              candidate = candidate < 65535 ? candidate + 1 : 1024;
+              while (usedPorts.has(candidate) && candidate < 65535) {
+                candidate += 1;
+              }
+              const probe = await postJson("/api/preflight", { ports: [candidate] });
+              if (probe?.ports?.[0]?.available) {
+                foundPort = candidate;
+                break;
+              }
+            }
+
+            if (foundPort !== null) {
+              usedPorts.add(foundPort);
+              nextPorts[category] = String(foundPort);
+              resolvedSummaries.push(`${category}:${foundPort}`);
+            } else {
+              unresolvedSummaries.push(`${category}:${basePort}`);
+            }
+          }
+
+          if (resolvedSummaries.length > 0) {
+            await applyStateTransition({ ports: nextPorts }, { refreshPreview: true });
+            const suffix =
+              unresolvedSummaries.length > 0
+                ? ` (unresolved after ${MAX_PORT_AUTO_RESOLVE_ATTEMPTS} retries: ${unresolvedSummaries.join(", ")})`
+                : "";
+            setStatus(`Resolved ports: ${resolvedSummaries.join(", ")}${suffix}`, unresolvedSummaries.length > 0);
+          } else {
+            setStatus(
+              `Could not find free ports within ${MAX_PORT_AUTO_RESOLVE_ATTEMPTS} attempts per service.`,
+              true
+            );
+          }
+        });
       }
 
       async function loadCatalog() {
@@ -742,122 +1093,186 @@
             opt.textContent = o.label;
             sel.appendChild(opt);
           }
-          document.getElementById("port-" + cat).addEventListener("change", () => {
-            triggerGenerate(false);
+          document.getElementById("port-" + cat).addEventListener("change", (e) => {
+            const nextPorts = { ...studioState.ports, [cat]: e.target.value.trim() };
+            applyStateTransition({ ports: nextPorts }, { refreshPreview: true });
           });
         });
-        document.getElementById("sel-frontend").value = "tailwind";
-        document.getElementById("sel-backend").value = "fastapi";
-        document.getElementById("sel-ai").value = "ollama";
 
-        const firstPackId = Object.keys(catalogData.packs || {})[0];
-        if (firstPackId) {
-          packSel.value = firstPackId;
-          updatePackSummary(firstPackId);
-        }
-
-        clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
+        loadPersistedState();
+        syncDomFromState();
+        persistState();
         await triggerGenerate(false);
       }
 
       document.getElementById("mode-custom-btn").addEventListener("click", async () => {
-        if (builderMode === "custom" && activeSource.type === "custom") return;
-        const presetId = document.getElementById("preset-select").value;
+        if (studioState.builderMode === "custom" && studioState.sourceType === "custom") return;
+        const presetId = studioState.preset;
         const presetLabel = presetId ? catalogData?.presets?.[presetId]?.label?.split(" (")[0] : "";
-        clearPackState("custom", presetLabel || document.getElementById("project-name").value.trim() || "my-devstack");
-        await triggerGenerate(false);
+        await applyStateTransition(
+          {
+            builderMode: "custom",
+            sourceType: "custom",
+            pack: "",
+            sourceDetail: presetLabel || studioState.projectName || "my-devstack",
+          },
+          { refreshPreview: true }
+        );
       });
 
       document.getElementById("mode-pack-btn").addEventListener("click", async () => {
-        setBuilderModeUI("pack");
         const packSel = document.getElementById("pack-select");
-        const packId = packSel.value || Object.keys(catalogData?.packs || {})[0];
-        if (!packId) return;
-        if (activeSource.type !== "pack" || activeSource.packId !== packId) {
-          applyPackSelection(packId);
-        }
-        await triggerGenerate(false);
+        const packId = packSel.value || studioState.pack || Object.keys(catalogData?.packs || {})[0];
+        const pack = catalogData?.packs?.[packId];
+        if (!pack) return;
+        await applyStateTransition(
+          {
+            builderMode: "pack",
+            sourceType: "pack",
+            pack: packId,
+            preset: "",
+            projectName: packId,
+            brandName: studioState.brandName || pack.defaultBrand || "",
+            contact: studioState.contact || pack.defaultContact || "",
+            sourceDetail: getShortPackName(packId),
+          },
+          { refreshPreview: true }
+        );
       });
 
       document.getElementById("preset-select").addEventListener("change", async (e) => {
-        const p = catalogData?.presets?.[e.target.value];
+        const presetId = e.target.value;
+        const p = catalogData?.presets?.[presetId];
         if (!p) {
-          clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
+          await applyStateTransition(
+            {
+              builderMode: "custom",
+              sourceType: "custom",
+              preset: "",
+              pack: "",
+              sourceDetail: studioState.projectName || "my-devstack",
+            },
+            { refreshPreview: true }
+          );
           return;
         }
-        document.getElementById("sel-frontend").value = p.frontend;
-        document.getElementById("sel-backend").value = p.backend;
-        document.getElementById("sel-database").value = p.database;
-        document.getElementById("sel-ai").value = p.ai;
-        clearPackState("custom", p.label.split(" (")[0]);
-        await triggerGenerate(false);
+        await applyStateTransition(
+          {
+            builderMode: "custom",
+            sourceType: "custom",
+            preset: presetId,
+            pack: "",
+            frontend: p.frontend,
+            backend: p.backend,
+            database: p.database,
+            ai: p.ai,
+            sourceDetail: p.label.split(" (")[0],
+          },
+          { refreshPreview: true }
+        );
       });
 
-      ["sel-frontend", "sel-backend", "sel-database", "sel-ai"].forEach((id) => {
-        document.getElementById(id).addEventListener("change", () => {
-          document.getElementById("preset-select").value = "";
-          clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
-          runPreflight();
+      ["frontend", "backend", "database", "ai"].forEach((cat) => {
+        document.getElementById("sel-" + cat).addEventListener("change", async (e) => {
+          await applyStateTransition(
+            {
+              builderMode: "custom",
+              sourceType: "custom",
+              preset: "",
+              pack: "",
+              [cat]: e.target.value,
+              sourceDetail: studioState.projectName || "my-devstack",
+            },
+            { refreshPreview: true }
+          );
         });
       });
 
       document.getElementById("pack-select").addEventListener("change", async (e) => {
         const packId = e.target.value;
-        if (!applyPackSelection(packId)) return;
-        setBuilderModeUI("pack");
-        await triggerGenerate(false);
+        const pack = catalogData?.packs?.[packId];
+        if (!pack) return;
+        await applyStateTransition(
+          {
+            builderMode: "pack",
+            sourceType: "pack",
+            pack: packId,
+            preset: "",
+            projectName: packId,
+            brandName: pack.defaultBrand || "",
+            contact: pack.defaultContact || "",
+            sourceDetail: getShortPackName(packId),
+          },
+          { refreshPreview: true }
+        );
       });
 
       document.getElementById("customize-pack-btn").addEventListener("click", async () => {
-        const packId = document.getElementById("pack-select").value || activeSource.packId;
+        const packId = document.getElementById("pack-select").value || studioState.pack;
         const pack = catalogData?.packs?.[packId];
-        if (pack) {
-          document.getElementById("sel-frontend").value = pack.stack.frontend;
-          document.getElementById("sel-backend").value = pack.stack.backend;
-          document.getElementById("sel-database").value = pack.stack.database;
-          document.getElementById("sel-ai").value = pack.stack.ai;
-        }
-        document.getElementById("preset-select").value = "";
-        clearPackState("custom", document.getElementById("project-name").value.trim() || "my-devstack");
-        await triggerGenerate(false);
+        const stackPatch = pack?.stack
+          ? {
+              frontend: pack.stack.frontend,
+              backend: pack.stack.backend,
+              database: pack.stack.database,
+              ai: pack.stack.ai,
+            }
+          : {};
+        await applyStateTransition(
+          {
+            builderMode: "custom",
+            sourceType: "custom",
+            preset: "",
+            pack: "",
+            ...stackPatch,
+            sourceDetail: studioState.projectName || "my-devstack",
+          },
+          { refreshPreview: true }
+        );
       });
 
       async function executeGenerate(writeToDisk, force = false) {
-        hideConflictBar();
+        const confirmTokenToSend = force ? pendingConfirmToken : null;
+        if (!force) {
+          hideConflictBar();
+        }
         try {
-          const projectName = document.getElementById("project-name").value.trim() || "my-devstack";
-          const isPack = activeSource.type === "pack" && Boolean(activeSource.packId);
+          const projectName = studioState.projectName || document.getElementById("project-name").value.trim() || "my-devstack";
+          const isPack = studioState.sourceType === "pack" && Boolean(studioState.pack);
           const ports = collectPortOverrides();
           const payload = isPack
             ? {
                 mode: "pack",
                 projectName,
-                pack: activeSource.packId,
-                brandName: document.getElementById("brand-name").value.trim() || undefined,
-                contact: document.getElementById("contact-phone").value.trim() || undefined,
+                pack: studioState.pack,
+                brandName: studioState.brandName.trim() || undefined,
+                contact: studioState.contact.trim() || undefined,
                 ports,
                 writeToDisk,
                 force,
+                confirmToken: confirmTokenToSend || undefined,
               }
             : {
                 mode: "stack",
                 projectName,
-                frontend: document.getElementById("sel-frontend").value,
-                backend: document.getElementById("sel-backend").value,
-                database: document.getElementById("sel-database").value,
-                ai: document.getElementById("sel-ai").value,
+                frontend: studioState.frontend,
+                backend: studioState.backend,
+                database: studioState.database,
+                ai: studioState.ai,
                 ports,
                 writeToDisk,
                 force,
+                confirmToken: confirmTokenToSend || undefined,
               };
           const data = await postJson("/api/generate", payload);
+          hideConflictBar();
           renderFiles(data.files);
           updateActiveBundleBar();
           setStatus(writeToDisk ? `Written to ${data.writtenTo}` : `Preview ready (${Object.keys(data.files).length} files)`);
           await runPreflight();
         } catch (err) {
-          if (writeToDisk && !force && err.status === 409) {
-            showConflictBar(err.data?.conflicts || [], err.message);
+          if (writeToDisk && (err.status === 409 || (err.status === 403 && err.data?.code === "INVALID_CONFIRM_TOKEN"))) {
+            showConflictBar(err.data?.conflicts || [], err.message, err.data?.confirmToken || null);
             return;
           }
           setStatus(err.message, true);
@@ -871,20 +1286,32 @@
       }
 
       document.getElementById("generate-btn").addEventListener("click", () => {
-        if (builderMode === "pack") {
-          const packId = document.getElementById("pack-select").value;
+        if (studioState.builderMode === "pack") {
+          const packId = document.getElementById("pack-select").value || studioState.pack;
           if (packId) {
-            activeSource = {
-              type: "pack",
-              packId,
-              detail: getShortPackName(packId),
-            };
-            updateActiveBundleBar();
+            applyStateTransition(
+              {
+                builderMode: "pack",
+                sourceType: "pack",
+                pack: packId,
+                preset: "",
+                sourceDetail: getShortPackName(packId),
+              },
+              { refreshPreview: false, runPreflightCheck: false }
+            );
           }
         } else {
-          const presetId = document.getElementById("preset-select").value;
+          const presetId = studioState.preset;
           const presetLabel = presetId ? catalogData?.presets?.[presetId]?.label?.split(" (")[0] : "";
-          clearPackState("custom", presetLabel || document.getElementById("project-name").value.trim() || "my-devstack");
+          applyStateTransition(
+            {
+              builderMode: "custom",
+              sourceType: "custom",
+              pack: "",
+              sourceDetail: presetLabel || studioState.projectName || "my-devstack",
+            },
+            { refreshPreview: false, runPreflightCheck: false }
+          );
         }
         triggerGenerate(false);
       });
@@ -894,8 +1321,37 @@
         hideConflictBar();
         setStatus("Write cancelled — existing files were not modified.", true);
       });
-      document.getElementById("project-name").addEventListener("input", hideConflictBar);
+      document.getElementById("project-name").addEventListener("input", (e) => {
+        studioState.projectName = e.target.value.trim() || "my-devstack";
+        if (studioState.sourceType !== "pack" && !studioState.preset) {
+          studioState.sourceDetail = studioState.projectName;
+        }
+        hideConflictBar();
+        updateActiveBundleBar();
+        persistState();
+      });
+      document.getElementById("brand-name").addEventListener("input", (e) => {
+        studioState.brandName = e.target.value;
+        persistState();
+      });
+      document.getElementById("contact-phone").addEventListener("input", (e) => {
+        studioState.contact = e.target.value;
+        persistState();
+      });
+      document.getElementById("idea-input").addEventListener("input", (e) => {
+        studioState.idea = e.target.value;
+        persistState();
+      });
+      document.getElementById("scan-path").addEventListener("input", (e) => {
+        studioState.scanPath = e.target.value;
+        persistState();
+      });
+      document.getElementById("scan-allow-remote-clone").addEventListener("change", (e) => {
+        studioState.allowRemoteClone = Boolean(e.target.checked);
+        persistState();
+      });
       document.getElementById("preflight-btn").addEventListener("click", () => runPreflight());
+      document.getElementById("auto-resolve-ports-btn").addEventListener("click", () => autoResolvePorts());
 
       document.getElementById("plan-btn").addEventListener("click", async () => {
         const planBtn = document.getElementById("plan-btn");
@@ -903,15 +1359,29 @@
           try {
             const idea = document.getElementById("idea-input").value;
             const plan = await postJson("/api/plan", { idea });
-            document.getElementById("project-name").value = plan.projectName;
-            document.getElementById("preset-select").value = "";
-            document.getElementById("sel-frontend").value = plan.frontend;
-            document.getElementById("sel-backend").value = plan.backend;
-            document.getElementById("sel-database").value = plan.database;
-            document.getElementById("sel-ai").value = plan.ai;
-            document.getElementById("rationale-list").innerHTML = plan.rationale.map((r) => `<li>${r}</li>`).join("");
-            clearPackState("idea", plan.projectName);
-            await executeGenerate(false);
+            const rationaleList = document.getElementById("rationale-list");
+            rationaleList.replaceChildren();
+            for (const reason of plan.rationale || []) {
+              const li = document.createElement("li");
+              li.textContent = reason;
+              rationaleList.appendChild(li);
+            }
+            await applyStateTransition(
+              {
+                idea,
+                builderMode: "custom",
+                sourceType: "idea",
+                pack: "",
+                preset: "",
+                projectName: plan.projectName,
+                frontend: plan.frontend,
+                backend: plan.backend,
+                database: plan.database,
+                ai: plan.ai,
+                sourceDetail: plan.projectName,
+              },
+              { refreshPreview: true }
+            );
           } catch (err) {
             setStatus(err.message, true);
           }
@@ -924,22 +1394,47 @@
           hideConflictBar();
           try {
             const targetPath = document.getElementById("scan-path").value.trim();
-            const res = await postJson("/api/scan", { path: targetPath });
-            document.getElementById("project-name").value = res.detected.projectName;
-            document.getElementById("preset-select").value = "";
-            document.getElementById("sel-frontend").value = res.detected.frontend;
-            document.getElementById("sel-backend").value = res.detected.backend;
-            document.getElementById("sel-database").value = res.detected.database;
-            document.getElementById("sel-ai").value = res.detected.ai;
-            clearPackState("scan", res.detected.projectName);
-            renderFiles(res.generatedFiles);
-            document.getElementById("scan-results").innerHTML = `
-              <p class="font-semibold text-sky-400">Signals: ${res.signals.join(", ") || "Generic project"}</p>
-              <p class="font-semibold text-amber-300 mt-2">Possibility Engine Suggestions:</p>
-              <ul class="list-disc pl-4 space-y-1">${res.possibilities.map((p) => `<li>${p}</li>`).join("")}</ul>
-            `;
-            setStatus("Repository scanned & container bundle generated");
-            await runPreflight();
+            const allowRemoteClone = document.getElementById("scan-allow-remote-clone").checked;
+            const res = await postJson("/api/scan", { path: targetPath, allowRemoteClone });
+            const resultsEl = document.getElementById("scan-results");
+            resultsEl.replaceChildren();
+            const sigP = document.createElement("p");
+            sigP.className = "font-semibold text-sky-400";
+            sigP.textContent = `Signals: ${(res.signals || []).join(", ") || "Generic project"}`;
+            const sugTitle = document.createElement("p");
+            sugTitle.className = "font-semibold text-amber-300 mt-2";
+            sugTitle.textContent = "Possibility Engine Suggestions:";
+            const ul = document.createElement("ul");
+            ul.className = "list-disc pl-4 space-y-1";
+            for (const p of res.possibilities || []) {
+              const li = document.createElement("li");
+              li.textContent = p;
+              ul.appendChild(li);
+            }
+            resultsEl.append(sigP, sugTitle, ul);
+
+            await applyStateTransition(
+              {
+                scanPath: targetPath,
+                allowRemoteClone,
+                builderMode: "custom",
+                sourceType: "scan",
+                pack: "",
+                preset: "",
+                projectName: res.detected.projectName,
+                frontend: res.detected.frontend,
+                backend: res.detected.backend,
+                database: res.detected.database,
+                ai: res.detected.ai,
+                sourceDetail: res.detected.projectName,
+              },
+              {
+                refreshPreview: false,
+                runPreflightCheck: true,
+                files: res.generatedFiles,
+                statusMessage: "Repository scanned & container bundle generated",
+              }
+            );
           } catch (err) {
             setStatus(err.message, true);
           }

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { assertNoSymlinkEscape, resolveRealPathWithFallback } from "./path-guard.js";
 
 /**
  * Error thrown when safeWriteFiles detects one or more existing target files
@@ -19,11 +20,6 @@ export class FileConflictError extends Error {
   }
 }
 
-function isInsideDir(parentDir, candidatePath) {
-  const rel = path.relative(parentDir, candidatePath);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-}
-
 /**
  * Inspect target paths on disk before writing any bytes and classify each file
  * as "create", "overwrite", or "unchanged".
@@ -33,6 +29,11 @@ export async function planFileWrites(targetDir, files) {
 
   try {
     const dirStat = await fs.lstat(resolvedTargetDir);
+    if (dirStat.isSymbolicLink()) {
+      const err = new Error(`Target directory "${resolvedTargetDir}" cannot be a symbolic link.`);
+      err.code = "SYMLINK_ESCAPE";
+      throw err;
+    }
     if (!dirStat.isDirectory()) {
       throw new Error(`Target path "${resolvedTargetDir}" already exists and is not a directory.`);
     }
@@ -42,18 +43,26 @@ export async function planFileWrites(targetDir, files) {
     }
   }
 
+  const realTargetDir = await resolveRealPathWithFallback(resolvedTargetDir);
+
   const plan = [];
   const conflicts = [];
 
   for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.resolve(resolvedTargetDir, relPath);
-    if (!isInsideDir(resolvedTargetDir, fullPath)) {
-      throw new Error(`Invalid target file path "${relPath}"`);
-    }
+    const { realTarget: fullPath } = await assertNoSymlinkEscape(realTargetDir, relPath, {
+      allowEqual: false,
+      rejectTargetSymlink: true,
+      label: relPath,
+    });
 
     let action = "create";
     try {
       const stat = await fs.lstat(fullPath);
+      if (stat.isSymbolicLink()) {
+        const err = new Error(`Refusing to write through symbolic link "${relPath}".`);
+        err.code = "SYMLINK_ESCAPE";
+        throw err;
+      }
       if (stat.isFile()) {
         const existingContent = await fs.readFile(fullPath, "utf8");
         action = existingContent === content ? "unchanged" : "overwrite";
@@ -69,13 +78,13 @@ export async function planFileWrites(targetDir, files) {
     }
 
     plan.push({ path: relPath, action });
-    if (action !== "create") {
+    if (action === "overwrite") {
       conflicts.push(relPath);
     }
   }
 
   return {
-    targetDir: resolvedTargetDir,
+    targetDir: realTargetDir,
     plan,
     conflicts,
   };
@@ -104,9 +113,17 @@ export async function safeWriteFiles(targetDir, files, { force = false, dryRun =
     throw new FileConflictError(resolvedTargetDir, conflicts, plan);
   }
 
+  const actionByPath = new Map(plan.map((entry) => [entry.path, entry.action]));
   const written = [];
   for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.resolve(resolvedTargetDir, relPath);
+    const { realTarget: fullPath } = await assertNoSymlinkEscape(resolvedTargetDir, relPath, {
+      allowEqual: false,
+      rejectTargetSymlink: true,
+      label: relPath,
+    });
+    if (!force && actionByPath.get(relPath) === "unchanged") {
+      continue;
+    }
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, content, "utf8");
     if (relPath.endsWith(".sh")) {

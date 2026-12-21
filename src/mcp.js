@@ -7,7 +7,9 @@ import {
   resolvePositiveTimeoutMs,
 } from "./lifecycle.js";
 import { BUSINESS_PACKS, generateBusinessPackFiles } from "./packs.js";
+import { assertPathWithinAllowedRoots, resolveAllowedRoots } from "./path-guard.js";
 import { planStackFromIdea } from "./planner.js";
+import { MAX_PREFLIGHT_PORTS, runPreflightChecks, validatePreflightPorts } from "./preflight.js";
 import { scanRepository } from "./scanner.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -30,13 +32,55 @@ export const DEVSTACK_MCP_TOOLS = [
   {
     name: "devstack_scan_repo",
     description:
-      "Scan a local folder or GitHub repo (owner/repo or URL), detect stack, and return Possibility Engine suggestions + container files.",
+      "Scan a local folder inside allowed scan roots or an explicitly approved GitHub repo (owner/repo or URL), detect stack, and return Possibility Engine suggestions + container files.",
     inputSchema: {
       type: "object",
       properties: {
         target: { type: "string", description: "Local folder path, owner/repo, or GitHub URL." },
+        allowRemoteClone: {
+          type: "boolean",
+          description: "Must be true to allow scanning or cloning remote GitHub repositories.",
+        },
       },
       required: ["target"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "devstack_preflight",
+    description:
+      "Run Docker daemon, Docker Compose CLI, host TCP port availability, and optional Compose config preflight checks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectDir: {
+          type: "string",
+          description: "Optional local project directory inside allowed scan roots for Compose config validation.",
+        },
+        frontend: {
+          type: "string",
+          enum: STACK_OPTIONS.frontend.map((o) => o.id),
+        },
+        backend: {
+          type: "string",
+          enum: STACK_OPTIONS.backend.map((o) => o.id),
+        },
+        database: {
+          type: "string",
+          enum: STACK_OPTIONS.database.map((o) => o.id),
+        },
+        ai: {
+          type: "string",
+          enum: STACK_OPTIONS.ai.map((o) => o.id),
+        },
+        ports: {
+          type: "array",
+          items: { type: "integer", minimum: 1, maximum: 65535 },
+          maxItems: MAX_PREFLIGHT_PORTS,
+          description: `Optional list of up to ${MAX_PREFLIGHT_PORTS} TCP ports to probe.`,
+        },
+      },
+      required: [],
       additionalProperties: false,
     },
   },
@@ -160,6 +204,54 @@ function validateToolArguments(tool, args) {
     if (propSchema.type === "boolean" && typeof value !== "boolean") {
       return `Argument "${key}" must be a boolean`;
     }
+    if (propSchema.type === "array") {
+      if (!Array.isArray(value)) {
+        return `Argument "${key}" must be an array`;
+      }
+      if (typeof propSchema.maxItems === "number" && value.length > propSchema.maxItems) {
+        return `Argument "${key}" must contain at most ${propSchema.maxItems} items`;
+      }
+      if (propSchema.items?.type === "integer") {
+        for (const item of value) {
+          if (!Number.isInteger(item)) {
+            return `Argument "${key}" items must be integers`;
+          }
+          if (typeof propSchema.items.minimum === "number" && item < propSchema.items.minimum) {
+            return `Argument "${key}" items must be >= ${propSchema.items.minimum}`;
+          }
+          if (typeof propSchema.items.maximum === "number" && item > propSchema.items.maximum) {
+            return `Argument "${key}" items must be <= ${propSchema.items.maximum}`;
+          }
+        }
+      }
+    }
+    if (propSchema.type === "object") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return `Argument "${key}" must be an object`;
+      }
+      const nestedProps = propSchema.properties ?? {};
+      for (const [nestedKey, nestedVal] of Object.entries(value)) {
+        const nestedSchema = nestedProps[nestedKey];
+        if (!nestedSchema) {
+          if (propSchema.additionalProperties === false) {
+            return `Unexpected property "${key}.${nestedKey}"`;
+          }
+          continue;
+        }
+        if (nestedVal === undefined) continue;
+        if (nestedSchema.type === "integer") {
+          if (!Number.isInteger(nestedVal)) {
+            return `Argument "${key}.${nestedKey}" must be an integer`;
+          }
+          if (typeof nestedSchema.minimum === "number" && nestedVal < nestedSchema.minimum) {
+            return `Argument "${key}.${nestedKey}" must be >= ${nestedSchema.minimum}`;
+          }
+          if (typeof nestedSchema.maximum === "number" && nestedVal > nestedSchema.maximum) {
+            return `Argument "${key}.${nestedKey}" must be <= ${nestedSchema.maximum}`;
+          }
+        }
+      }
+    }
     if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(value)) {
       return `Argument "${key}" must be one of: ${propSchema.enum.join(", ")}`;
     }
@@ -168,12 +260,21 @@ function validateToolArguments(tool, args) {
   return null;
 }
 
-async function executeMcpTool(name, args) {
+async function executeMcpTool(name, args, options = {}) {
+  const allowedRoots = await resolveAllowedRoots(
+    options.allowedScanRoots ?? process.env.DEVSTACK_SCAN_ROOTS,
+    process.cwd()
+  );
+
   switch (name) {
     case "devstack_plan_idea":
       return planStackFromIdea(args.idea, args.projectName);
     case "devstack_scan_repo": {
-      const scan = await scanRepository(args.target);
+      const scan = await scanRepository(args.target, {
+        allowedRoots,
+        requireRemoteOptIn: true,
+        allowRemoteClone: args.allowRemoteClone === true,
+      });
       return {
         sourceType: scan.sourceType,
         detected: scan.detected,
@@ -182,6 +283,41 @@ async function executeMcpTool(name, args) {
         fileCount: Object.keys(scan.generatedFiles).length,
         generatedFiles: scan.generatedFiles,
       };
+    }
+    case "devstack_preflight": {
+      let resolvedProjectDir = null;
+      if (args.projectDir) {
+        const checked = await assertPathWithinAllowedRoots(args.projectDir, allowedRoots, {
+          allowEqual: true,
+        });
+        resolvedProjectDir = checked.resolvedPath;
+      }
+
+      let validatedPorts = null;
+      if (args.ports !== undefined) {
+        validatedPorts = validatePreflightPorts(args.ports, {
+          maxPorts: MAX_PREFLIGHT_PORTS,
+          strict: true,
+        });
+      }
+
+      const selection =
+        args.frontend || args.backend || args.database || args.ai
+          ? {
+              frontend: args.frontend || "none",
+              backend: args.backend || "none",
+              database: args.database || "none",
+              ai: args.ai || "none",
+            }
+          : null;
+
+      const preflightFn =
+        typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+      return preflightFn({
+        projectDir: resolvedProjectDir,
+        ports: validatedPorts,
+        selection,
+      });
     }
     case "devstack_generate_stack": {
       const files = generateStackFiles(args);
@@ -293,7 +429,7 @@ export async function handleMcpMessage(raw, context = {}) {
 
       try {
         emitProgress(0, 2, `Running ${toolName}`);
-        const result = await executeMcpTool(toolName, toolArgs);
+        const result = await executeMcpTool(toolName, toolArgs, context);
         emitProgress(2, 2, `Completed ${toolName}`);
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
@@ -333,6 +469,8 @@ export async function startMcpStdioServer(options = {}) {
   const handleMessage =
     typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
   const messageContext = {
+    allowedScanRoots: options.allowedScanRoots,
+    preflightFn: options.preflightFn,
     emitProgress(progressParams) {
       output.write(
         `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: progressParams })}\n`

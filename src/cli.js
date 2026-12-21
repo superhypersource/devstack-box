@@ -270,7 +270,7 @@ export async function runCli(argv) {
   }
 
   if (args.scan) {
-    const result = await scanRepository(args.scan);
+    const result = await scanRepository(args.scan, { allowRemoteClone: true });
     console.log(`\nScanned: ${result.path}`);
     console.log("Detected Stack:", JSON.stringify(result.detected));
     if (result.signals.length > 0) {
