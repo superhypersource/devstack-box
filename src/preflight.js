@@ -5,6 +5,24 @@ import { STACK_OPTIONS, findOption } from "./catalog.js";
 import { runBoundedCommand } from "./subprocess.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const COMPOSE_FILE_CANDIDATES = [
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+];
+
+async function findComposeFile(resolvedDir) {
+  for (const file of COMPOSE_FILE_CANDIDATES) {
+    try {
+      await fs.access(path.join(resolvedDir, file));
+      return file;
+    } catch {
+      // Try next filename
+    }
+  }
+  return null;
+}
 
 async function defaultExec(cmd, args, options = {}) {
   return runBoundedCommand(cmd, args, {
@@ -303,18 +321,7 @@ export async function checkComposeConfig(
   { execFn = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {}
 ) {
   const resolvedDir = path.resolve(projectDir);
-  const candidates = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
-  let composeFile = null;
-
-  for (const file of candidates) {
-    try {
-      await fs.access(path.join(resolvedDir, file));
-      composeFile = file;
-      break;
-    } catch {
-      // Try next filename
-    }
-  }
+  const composeFile = await findComposeFile(resolvedDir);
 
   if (!composeFile) {
     return {
@@ -422,6 +429,34 @@ export function getDefaultPreflightPorts(selection = null) {
   return defaults;
 }
 
+async function resolveTargetPorts({ projectDir, ports, selection }) {
+  if (Array.isArray(ports)) {
+    return ports;
+  }
+
+  if (projectDir) {
+    const resolvedDir = path.resolve(projectDir);
+    const composeFile = await findComposeFile(resolvedDir);
+    if (composeFile) {
+      try {
+        const [composeContent, envContent] = await Promise.all([
+          fs.readFile(path.join(resolvedDir, composeFile), "utf8"),
+          fs.readFile(path.join(resolvedDir, ".env"), "utf8").catch(() => null),
+        ]);
+        const envValues = envContent !== null ? parseEnvFile(envContent) : {};
+        const extracted = extractComposePorts(composeContent, envValues);
+        if (extracted.length > 0) {
+          return extracted;
+        }
+      } catch {
+        // Fallback to default ports below
+      }
+    }
+  }
+
+  return getDefaultPreflightPorts(selection);
+}
+
 /**
  * Run all environment preflight checks (Docker daemon, Compose CLI, TCP ports, and optional Compose config).
  */
@@ -433,48 +468,18 @@ export async function runPreflightChecks(options = {}) {
     execFn = defaultExec,
     checkPortFn = defaultCheckPort,
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    checkDockerDaemonFn = checkDockerDaemon,
+    checkDockerComposeFn = checkDockerCompose,
   } = options;
 
-  const [dockerCheck, composeCheck] = await Promise.all([
-    checkDockerDaemon({ execFn, timeoutMs }),
-    checkDockerCompose({ execFn, timeoutMs }),
+  const [dockerCheck, composeCheck, composeConfig, portResults] = await Promise.all([
+    checkDockerDaemonFn({ execFn, timeoutMs }),
+    checkDockerComposeFn({ execFn, timeoutMs }),
+    projectDir ? checkComposeConfig(projectDir, { execFn, timeoutMs }) : Promise.resolve(null),
+    resolveTargetPorts({ projectDir, ports, selection }).then((targetPorts) =>
+      Promise.all(targetPorts.map((entry) => checkPortAvailability(entry, { checkPortFn })))
+    ),
   ]);
-
-  let composeConfig = null;
-  let targetPorts = Array.isArray(ports) ? ports : null;
-
-  if (projectDir) {
-    composeConfig = await checkComposeConfig(projectDir, { execFn, timeoutMs });
-    if (!targetPorts && composeConfig.file) {
-      try {
-        const composeContent = await fs.readFile(
-          path.join(path.resolve(projectDir), composeConfig.file),
-          "utf8"
-        );
-        let envValues = {};
-        try {
-          const envContent = await fs.readFile(path.join(path.resolve(projectDir), ".env"), "utf8");
-          envValues = parseEnvFile(envContent);
-        } catch {
-          // Optional .env file
-        }
-        const extracted = extractComposePorts(composeContent, envValues);
-        if (extracted.length > 0) {
-          targetPorts = extracted;
-        }
-      } catch {
-        // Fallback to default ports below
-      }
-    }
-  }
-
-  if (!targetPorts) {
-    targetPorts = getDefaultPreflightPorts(selection);
-  }
-
-  const portResults = await Promise.all(
-    targetPorts.map((entry) => checkPortAvailability(entry, { checkPortFn }))
-  );
 
   const checks = [dockerCheck, composeCheck];
   if (composeConfig) {

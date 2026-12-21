@@ -2650,3 +2650,203 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("runPreflightChecks executes Docker checks, Compose validation, and port probes concurrently in doctor mode", async () => {
+  const tmpProject = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-parallel-doctor-"));
+  try {
+    const files = generateStackFiles({
+      projectName: "parallel-doctor",
+      frontend: "tailwind",
+      backend: "fastapi",
+      database: "postgres",
+      ai: "ollama",
+      ports: { frontend: 3110, backend: 8110, database: 5542, ai: 11544 },
+    });
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(tmpProject, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, content, "utf8");
+    }
+
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const started = [];
+
+    const report = await runPreflightChecks({
+      projectDir: tmpProject,
+      execFn: async (_cmd, args) => {
+        const key = args[0] === "info" ? "docker-info" : args[1] === "version" ? "compose-version" : "compose-config";
+        started.push(key);
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        inFlight -= 1;
+        if (key === "docker-info") return { stdout: "27.4.0\n", stderr: "" };
+        if (key === "compose-version") return { stdout: "2.31.0\n", stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+      checkPortFn: async (port) => {
+        started.push(`port:${port}`);
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        inFlight -= 1;
+        return { available: true, code: null, detail: `Port ${port} is available.` };
+      },
+    });
+
+    assert.equal(report.ok, true);
+    assert.deepEqual(
+      report.checks.map((c) => c.id),
+      ["docker", "compose", "compose-config"]
+    );
+    assert.equal(report.docker.id, "docker");
+    assert.equal(report.compose.id, "compose");
+    assert.equal(report.composeConfig.id, "compose-config");
+    assert.deepEqual(
+      report.ports.map((p) => p.port),
+      [3110, 8110, 5542, 11544]
+    );
+    assert.ok(started.includes("docker-info"));
+    assert.ok(started.includes("compose-version"));
+    assert.ok(started.includes("compose-config"));
+    // All 3 docker commands + 4 port probes run concurrently (well above sequential max of 2)
+    assert.ok(maxConcurrent >= 4, `Expected concurrent execution (>=4 in-flight), got ${maxConcurrent}`);
+  } finally {
+    await fs.rm(tmpProject, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio /api/preflight caches Docker probes with 15s TTL, deduplicates in-flight probes, probes live ports, and supports refresh bypass", async () => {
+  const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), "devstack-studio-cache-"));
+  let now = 1_000_000;
+  let dockerCallCount = 0;
+  let dockerReachable = false;
+  let port8000InUse = false;
+  let portProbeCount = 0;
+
+  const server = createStudioServer(tmpOut, {
+    preflightCacheTtlMs: 15_000,
+    nowFn: () => now,
+    preflightExecFn: async (_cmd, args) => {
+      dockerCallCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (args[0] === "info") {
+        if (!dockerReachable) {
+          const err = new Error("Cannot connect to the Docker daemon");
+          err.stderr = "Cannot connect to the Docker daemon";
+          throw err;
+        }
+        return { stdout: "27.4.0\n", stderr: "" };
+      }
+      return { stdout: "2.31.0\n", stderr: "" };
+    },
+    preflightCheckPortFn: async (port) => {
+      portProbeCount += 1;
+      const busy = port === 8000 && port8000InUse;
+      return {
+        available: !busy,
+        code: busy ? "EADDRINUSE" : null,
+        detail: busy ? "Port 8000 is already in use." : `Port ${port} is available.`,
+      };
+    },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    const csrfToken = html.match(/<meta name="csrf-token" content="([0-9a-f]{64})"/)[1];
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+      "X-DevStack-CSRF": csrfToken,
+    };
+
+    // 1. Two concurrent requests on a cold cache deduplicate to a single pair of Docker CLI calls (2 total)
+    const [r1, r2] = await Promise.all([
+      fetch(`${baseUrl}/api/preflight`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ ports: [3000, 8000] }),
+      }).then((r) => r.json()),
+      fetch(`${baseUrl}/api/preflight`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ ports: [3000, 8000] }),
+      }).then((r) => r.json()),
+    ]);
+    assert.equal(dockerCallCount, 2);
+    assert.equal(r1.docker.ok, false);
+    assert.equal(r2.docker.ok, false);
+    assert.equal(r1.ports[1].available, true);
+    assert.equal(portProbeCount, 4);
+
+    // 2. Repeated request within 15s TTL reuses cached Docker/Compose status but probes live TCP ports
+    port8000InUse = true;
+    now += 5_000;
+    const cachedRes = await fetch(`${baseUrl}/api/preflight`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ports: [3000, 8000] }),
+    });
+    assert.equal(cachedRes.status, 200);
+    const cachedReport = await cachedRes.json();
+    assert.equal(dockerCallCount, 2, "Docker CLI should not be re-invoked within TTL");
+    assert.equal(cachedReport.docker.ok, false);
+    assert.equal(cachedReport.ports[1].available, false, "TCP ports must be probed live on cache hit");
+    assert.equal(portProbeCount, 6);
+
+    // 3. POST /api/preflight with refresh: true bypasses the cache immediately
+    dockerReachable = true;
+    const refreshedPost = await fetch(`${baseUrl}/api/preflight`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ports: [3000, 8000], refresh: true }),
+    });
+    assert.equal(refreshedPost.status, 200);
+    const refreshedPostReport = await refreshedPost.json();
+    assert.equal(dockerCallCount, 4, "refresh: true should spawn fresh Docker CLI probes");
+    assert.equal(refreshedPostReport.docker.ok, true);
+    assert.equal(refreshedPostReport.docker.version, "27.4.0");
+    assert.equal(refreshedPostReport.compose.ok, true);
+
+    // 4. GET /api/preflight?refresh=1 bypasses the cache immediately
+    const refreshedGet = await fetch(`${baseUrl}/api/preflight?ports=3000&refresh=1`);
+    assert.equal(refreshedGet.status, 200);
+    const refreshedGetReport = await refreshedGet.json();
+    assert.equal(dockerCallCount, 6, "?refresh=1 should spawn fresh Docker CLI probes");
+    assert.equal(refreshedGetReport.ok, true);
+
+    // 5. Advancing time past the 15s TTL expires the cache and triggers fresh probes
+    now += 15_001;
+    const expiredRes = await fetch(`${baseUrl}/api/preflight?ports=3000`);
+    assert.equal(expiredRes.status, 200);
+    assert.equal(dockerCallCount, 8, "Expired TTL should spawn fresh Docker CLI probes");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("Browser Studio UI decouples preflight from withLoading with AbortController, staleness guard, debounce, and refresh bypass", async () => {
+  const html = await fs.readFile(path.resolve("src/studio-ui.html"), "utf8");
+
+  // postJson accepts optional AbortSignal
+  assert.match(html, /async function postJson\(url, body, \{ signal \} = \{\}\)/);
+  // runPreflight aborts prior in-flight request, guards DOM updates with monotonic ID, and ignores AbortError
+  assert.match(html, /new AbortController\(\)/);
+  assert.match(html, /preflightController\.abort\(\)/);
+  assert.match(html, /const requestId = \+\+preflightRequestId/);
+  assert.match(html, /if \(requestId !== preflightRequestId\) return;/);
+  assert.match(html, /err\?\.name === "AbortError"/);
+  // Dropdown listeners debounce by 150ms
+  assert.match(html, /const PREFLIGHT_DEBOUNCE_MS = 150;/);
+  assert.match(html, /function schedulePreflight\(/);
+  assert.match(html, /schedulePreflight\(\);/);
+  // Manual preflight button sends refresh: true
+  assert.match(html, /preflight-btn"\)[\s\S]*?runPreflight\(\{ refresh: true \}\)/);
+  // executeGenerate and scan-btn do not await runPreflight inside withLoading
+  assert.equal(html.includes("await runPreflight()"), false);
+});
