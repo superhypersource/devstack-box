@@ -401,6 +401,20 @@ CREATE INDEX IF NOT EXISTS idx_study_notes_subject_created_at ON study_notes (su
   },
 };
 
+export function getBusinessPacksMetadata() {
+  return Object.fromEntries(
+    Object.entries(BUSINESS_PACKS).map(([id, pack]) => [
+      id,
+      {
+        label: pack.label,
+        defaultBrand: pack.defaultBrand,
+        defaultContact: pack.defaultContact,
+        stack: pack.stack,
+      },
+    ])
+  );
+}
+
 /**
  * Generate a complete white-labeled Business-in-a-Box container stack.
  */
