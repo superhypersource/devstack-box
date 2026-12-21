@@ -8,14 +8,6 @@ function generateSecret() {
 
 const NODE_SERVICE_IDS = new Set(["tailwind", "nextjs", "express"]);
 
-const HEALTHCHECKED_SERVICES = new Set([
-  "postgres",
-  "mongodb",
-  "redis",
-  "ollama",
-  "chromadb",
-]);
-
 const DOCKERIGNORE_CONTENT = [
   "node_modules/",
   ".next/",
@@ -143,7 +135,24 @@ const AI_COMPOSE_SPECS = {
       'test: ["CMD", "ollama", "list"]',
       "interval: 10s",
       "timeout: 5s",
-      "retries: 5",
+      "retries: 10",
+      "start_period: 10s",
+    ],
+    extraServices: (meta) => [
+      "  ollama-init:",
+      `    image: ${meta.image}`,
+      '    restart: "no"',
+      "    environment:",
+      `      OLLAMA_HOST: http://ollama:${meta.containerPort}`,
+      "      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}",
+      '    entrypoint: ["/bin/sh", "-c"]',
+      "    command:",
+      '      - \'ollama pull "$$OLLAMA_MODEL"\'',
+      "    depends_on:",
+      "      ollama:",
+      "        condition: service_healthy",
+      "    networks:",
+      "      - devstack-net",
     ],
     volume: "  ollama_data:",
     buildEnvLines: (meta) => [
@@ -155,7 +164,7 @@ const AI_COMPOSE_SPECS = {
   chromadb: {
     volumes: ["chroma_data:/chroma/chroma"],
     healthcheck: [
-      'test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://localhost:8000/api/v2/heartbeat\')"]',
+      'test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8000/api/v2/heartbeat\', timeout=3)"]',
       "interval: 10s",
       "timeout: 5s",
       "retries: 5",
@@ -169,6 +178,12 @@ const AI_COMPOSE_SPECS = {
     build: "./ai-service",
     envFile: [".env"],
     volumes: ["./ai-service:/app"],
+    healthcheck: [
+      'test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8100/health\', timeout=3)"]',
+      "interval: 10s",
+      "timeout: 5s",
+      "retries: 5",
+    ],
     volume: null,
     buildEnvLines: () => [
       "AI_PROVIDER=gemini",
@@ -226,6 +241,10 @@ function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
 
   lines.push("    networks:", "      - devstack-net");
 
+  if (spec.extraServices) {
+    lines.push("", ...spec.extraServices(meta));
+  }
+
   const envLines = [
     ...(meta.portEnvVar ? [`${meta.portEnvVar}=${resolvedHostPort}`] : []),
     ...(spec.buildEnvLines ? spec.buildEnvLines(meta) : []),
@@ -236,6 +255,32 @@ function buildCatalogComposeService(meta, spec, hostPort = meta.port) {
     volume: spec.volume ?? null,
     envLines,
   };
+}
+
+function buildServiceHealthcheck(name, meta) {
+  const probePath = name === "backend" ? "/health" : "/";
+  const url = `http://127.0.0.1:${meta.containerPort}${probePath}`;
+  if (meta.id === "fastapi") {
+    return [
+      "    healthcheck:",
+      `      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('${url}', timeout=3)"]`,
+      "      interval: 10s",
+      "      timeout: 5s",
+      "      retries: 5",
+    ];
+  }
+
+  const lines = [
+    "    healthcheck:",
+    `      test: ["CMD-SHELL", "wget -q -O /dev/null ${url} || exit 1"]`,
+    "      interval: 10s",
+    "      timeout: 5s",
+    "      retries: 5",
+  ];
+  if (meta.id === "nextjs") {
+    lines.push("      start_period: 15s");
+  }
+  return lines;
 }
 
 function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], hostPort = meta.port) {
@@ -256,7 +301,7 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
     // Nginx serves static files instead of /app
     lines[lines.length - 1] = `      - ./${buildDir}:/usr/share/nginx/html:ro`;
   } else if (NODE_SERVICE_IDS.has(meta.id)) {
-    // Preserve container-installed node_modules when host folder is bind-mounted over /app
+    // Preserve image-installed node_modules under the host bind mount
     lines.push("      - /app/node_modules");
   }
 
@@ -267,13 +312,14 @@ function buildComposeService(name, buildDir, meta, dependsOn, envVars = [], host
     }
   }
 
+  lines.push(...buildServiceHealthcheck(name, meta));
+
   if (dependsOn.length > 0) {
     lines.push("    depends_on:");
     for (const dep of dependsOn) {
-      const condition = HEALTHCHECKED_SERVICES.has(dep)
-        ? "service_healthy"
-        : "service_started";
-      lines.push(`      ${dep}:`, `        condition: ${condition}`);
+      const depService = typeof dep === "string" ? dep : dep.service;
+      const depCondition = typeof dep === "string" ? "service_healthy" : dep.condition || "service_healthy";
+      lines.push(`      ${depService}:`, `        condition: ${depCondition}`);
     }
   }
 
@@ -301,8 +347,20 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   }
 
   const backendDeps = [];
-  if (database.id !== "none") backendDeps.push(database.id);
-  if (ai.id !== "none") backendDeps.push(ai.id === "langchain-api" ? "ai-service" : ai.id);
+  if (database.id !== "none") {
+    backendDeps.push({ service: database.id, condition: "service_healthy" });
+  }
+  if (ai.id === "ollama") {
+    backendDeps.push(
+      { service: "ollama", condition: "service_healthy" },
+      { service: "ollama-init", condition: "service_completed_successfully" }
+    );
+  } else if (ai.id !== "none") {
+    backendDeps.push({
+      service: ai.id === "langchain-api" ? "ai-service" : ai.id,
+      condition: "service_healthy",
+    });
+  }
 
   const backendEnv = [];
   if (ai.id === "ollama") {
@@ -321,7 +379,7 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
     envLines.unshift(`BACKEND_PORT=${ports.backend}`, `PORT=${backend.containerPort}`);
   }
 
-  const frontendDeps = backend.id !== "none" ? ["backend"] : [];
+  const frontendDeps = backend.id !== "none" ? [{ service: "backend", condition: "service_healthy" }] : [];
   if (frontend.id !== "none") {
     serviceBlocks.unshift(
       buildComposeService("frontend", "frontend", frontend, frontendDeps, [], ports.frontend).join("\n")
@@ -377,6 +435,7 @@ function buildDevContainer({ projectName, frontend, backend, database, ai, ports
     dockerComposeFile: "../docker-compose.yml",
     service: primaryService,
     workspaceFolder: "/app",
+    initializeCommand: "sh -c 'if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi'",
     forwardPorts,
     customizations: {
       vscode: {
