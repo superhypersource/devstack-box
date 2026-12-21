@@ -307,6 +307,7 @@ export async function runCli(argv) {
         const targetFiles = [
           "docker-compose.yml",
           ".devcontainer/devcontainer.json",
+          ".devcontainer/docker-compose.devcontainer.yml",
           ".env.example",
           "db/migrate.sh",
           "db/migrations/001_initial.sql",

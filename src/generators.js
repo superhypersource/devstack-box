@@ -350,6 +350,69 @@ function buildDockerCompose({ frontend, backend, database, ai, ports }) {
   };
 }
 
+function resolveDevContainerTarget({ frontend, backend, ai }) {
+  if (backend.id !== "none") {
+    return {
+      service: "backend",
+      remoteUser: NODE_SERVICE_IDS.has(backend.id) ? "node" : "appuser",
+      usesWorkspaceFallback: false,
+    };
+  }
+  if (frontend.id !== "none" && frontend.id !== "bootstrap") {
+    return {
+      service: "frontend",
+      remoteUser: "node",
+      usesWorkspaceFallback: false,
+    };
+  }
+  if (ai.id === "langchain-api") {
+    return {
+      service: "ai-service",
+      remoteUser: "appuser",
+      usesWorkspaceFallback: false,
+    };
+  }
+  return {
+    service: "workspace",
+    remoteUser: "node",
+    usesWorkspaceFallback: true,
+  };
+}
+
+function buildDevContainerComposeOverride({ frontend, backend, ai }) {
+  const { service, remoteUser, usesWorkspaceFallback } = resolveDevContainerTarget({
+    frontend,
+    backend,
+    ai,
+  });
+
+  if (usesWorkspaceFallback) {
+    return [
+      "services:",
+      "  workspace:",
+      "    image: node:22-alpine",
+      `    user: ${remoteUser}`,
+      "    working_dir: /workspace",
+      "    command: sleep infinity",
+      "    volumes:",
+      "      - ..:/workspace:cached",
+      "    networks:",
+      "      - devstack-net",
+      "",
+    ].join("\n");
+  }
+
+  return [
+    "services:",
+    `  ${service}:`,
+    "    working_dir: /workspace",
+    "    command: sleep infinity",
+    "    volumes:",
+    "      - ..:/workspace:cached",
+    "",
+  ].join("\n");
+}
+
 function buildDevContainer({ projectName, frontend, backend, database, ai, ports }) {
   const extensions = new Set([
     ...frontend.extensions,
@@ -359,24 +422,19 @@ function buildDevContainer({ projectName, frontend, backend, database, ai, ports
     "ms-azuretools.vscode-docker",
   ]);
 
-  const primaryService =
-    backend.id !== "none"
-      ? "backend"
-      : frontend.id !== "none"
-        ? "frontend"
-        : ai.id === "langchain-api"
-          ? "ai-service"
-          : database.id !== "none"
-            ? database.id
-            : "workspace";
+  const { service, remoteUser } = resolveDevContainerTarget({ frontend, backend, ai });
 
   const forwardPorts = [ports.frontend, ports.backend, ports.database, ports.ai].filter(Boolean);
 
   const devcontainer = {
     name: `${projectName} DevStack`,
-    dockerComposeFile: "../docker-compose.yml",
-    service: primaryService,
-    workspaceFolder: "/app",
+    dockerComposeFile: ["../docker-compose.yml", "docker-compose.devcontainer.yml"],
+    service,
+    workspaceFolder: "/workspace",
+    remoteUser,
+    updateRemoteUserUID: true,
+    shutdownAction: "stopCompose",
+    postCreateCommand: "[ -f .env ] || [ ! -f .env.example ] || cp .env.example .env",
     forwardPorts,
     customizations: {
       vscode: {
@@ -512,7 +570,7 @@ ${rows}
    \`\`\`bash
    docker compose up --build
    \`\`\`
-3. Or open in **VS Code Dev Containers / GitHub Codespaces** using \`.devcontainer/devcontainer.json\`.
+3. Or open in **VS Code Dev Containers / GitHub Codespaces / DevPod** using \`.devcontainer/devcontainer.json\` (mounts the repository root at \`/workspace\` and automatically creates \`.env\` from \`.env.example\` if missing).
 ${postgresMigrationsSection}`;
 }
 
@@ -560,6 +618,11 @@ export function generateStackFiles(rawConfig) {
       database,
       ai,
       ports,
+    }),
+    ".devcontainer/docker-compose.devcontainer.yml": buildDevContainerComposeOverride({
+      frontend,
+      backend,
+      ai,
     }),
     ".env.example": envExample,
     ".gitignore": "node_modules/\n.venv/\n__pycache__/\n.env\n.next/\ndist/\n",
