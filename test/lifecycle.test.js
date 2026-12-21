@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -7,9 +6,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-
-import { createStudioServer } from "../src/studio.js";
+import test from "node:test";
 import { startMcpStdioServer } from "../src/mcp.js";
+import { createStudioServer } from "../src/studio.js";
 
 const CLI_PATH = path.resolve("bin/devstack.js");
 
@@ -46,7 +45,7 @@ function httpGet(port, urlPath, { agent, headers = {} } = {}) {
         res.on("end", () => {
           resolve({ status: res.statusCode, headers: res.headers, body });
         });
-      }
+      },
     );
     req.on("error", reject);
     req.end();
@@ -184,7 +183,10 @@ test("MCP stdio server responds to ping and exits cleanly on SIGTERM without pol
 
   try {
     const pingResponse = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Timed out waiting for ping response")), 5000);
+      const timer = setTimeout(
+        () => reject(new Error("Timed out waiting for ping response")),
+        5000,
+      );
       child.stdout.on("data", (chunk) => {
         stdout += chunk;
         const lines = stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);

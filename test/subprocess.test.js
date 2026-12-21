@@ -1,10 +1,10 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { runBoundedCommand } from "../src/subprocess.js";
+import test from "node:test";
 import { defaultCloneRepo } from "../src/scanner.js";
+import { runBoundedCommand } from "../src/subprocess.js";
 
 test("runBoundedCommand passes GIT_TERMINAL_PROMPT=0 and returns stdout", async () => {
   const { stdout } = await runBoundedCommand(
@@ -21,10 +21,7 @@ test("runBoundedCommand escalates from SIGTERM to SIGKILL for hung child process
     () =>
       runBoundedCommand(
         process.execPath,
-        [
-          "-e",
-          "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
-        ],
+        ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
         { timeoutMs: 120, killGraceMs: 120 },
       ),
     (err) => {

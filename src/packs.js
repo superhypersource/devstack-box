@@ -408,7 +408,7 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
   const pack = BUSINESS_PACKS[packId];
   if (!pack) {
     throw new Error(
-      `Unknown business pack "${packId}". Valid packs: ${Object.keys(BUSINESS_PACKS).join(", ")}`
+      `Unknown business pack "${packId}". Valid packs: ${Object.keys(BUSINESS_PACKS).join(", ")}`,
     );
   }
 
@@ -421,7 +421,7 @@ export function generateBusinessPackFiles({ packId, projectName, brandName, cont
       database: findOption("database", pack.stack.database || "none"),
       ai: findOption("ai", pack.stack.ai || "none"),
     },
-    ports
+    ports,
   );
   const baseFiles = generateStackFiles({
     projectName: projectName || packId,

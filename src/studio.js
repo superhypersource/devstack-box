@@ -52,7 +52,8 @@ function validatePostRequest(req, host, csrfToken) {
     throw new HttpError(403, "Forbidden: invalid or missing Origin header");
   }
 
-  const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
+  const contentType =
+    typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
   const mediaType = contentType.split(";")[0].trim().toLowerCase();
   if (mediaType !== "application/json") {
     throw new HttpError(415, "Unsupported Media Type: Content-Type must be application/json");
@@ -131,7 +132,7 @@ function validateProjectName(rawName) {
   ) {
     throw new HttpError(
       400,
-      `Invalid project name "${projectName}". Use a single directory name with only letters, numbers, hyphens, and underscores.`
+      `Invalid project name "${projectName}". Use a single directory name with only letters, numbers, hyphens, and underscores.`,
     );
   }
   return projectName;
@@ -183,7 +184,7 @@ async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
   if (!isPathInside(realRootDir, candidateLexical, { allowEqual: true })) {
     throw new HttpError(
       400,
-      "Invalid outDir: output directory must stay inside the configured Studio output directory"
+      "Invalid outDir: output directory must stay inside the configured Studio output directory",
     );
   }
 
@@ -191,14 +192,20 @@ async function resolveSandboxedBaseDir(defaultOutDir, requestedOutDir) {
   if (!isPathInside(realRootDir, candidateReal, { allowEqual: true })) {
     throw new HttpError(
       400,
-      "Invalid outDir: resolved output directory escapes the configured Studio output directory"
+      "Invalid outDir: resolved output directory escapes the configured Studio output directory",
     );
   }
 
   return { realRootDir, baseDir: candidateReal };
 }
 
-async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files, { force = false } = {}) {
+async function writeBundle(
+  defaultOutDir,
+  requestedOutDir,
+  rawProjectName,
+  files,
+  { force = false } = {},
+) {
   const projectName = validateProjectName(rawProjectName);
   const { realRootDir, baseDir } = await resolveSandboxedBaseDir(defaultOutDir, requestedOutDir);
 
@@ -209,7 +216,10 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
 
   const realTargetDir = await resolveRealPathWithFallback(targetDir);
   if (!isPathInside(realRootDir, realTargetDir, { allowEqual: false })) {
-    throw new HttpError(400, "Resolved target directory escapes the configured Studio output directory");
+    throw new HttpError(
+      400,
+      "Resolved target directory escapes the configured Studio output directory",
+    );
   }
 
   try {
@@ -218,7 +228,10 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
       throw new HttpError(400, "Target directory cannot be a symbolic link");
     }
     if (!stat.isDirectory()) {
-      throw new HttpError(400, `Target path "${projectName}" already exists and is not a directory`);
+      throw new HttpError(
+        400,
+        `Target path "${projectName}" already exists and is not a directory`,
+      );
     }
   } catch (err) {
     if (err instanceof HttpError) throw err;
@@ -247,7 +260,7 @@ async function writeBundle(defaultOutDir, requestedOutDir, rawProjectName, files
       throw new HttpError(
         409,
         `Target directory "${projectName}" has existing files (${err.conflicts.join(", ")}). Confirm overwrite to replace them.`,
-        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts }
+        { code: "DIR_NOT_EMPTY", conflicts: err.conflicts },
       );
     }
     throw err;
@@ -319,7 +332,8 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
     Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
       ? options.maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES;
-  const preflightFn = typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
+  const preflightFn =
+    typeof options.preflightFn === "function" ? options.preflightFn : runPreflightChecks;
   const isDraining = typeof options.isDraining === "function" ? options.isDraining : () => false;
 
   const server = http.createServer(async (req, res) => {
@@ -338,7 +352,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
             draining,
             service: "devstack-studio",
           },
-          draining ? { Connection: "close" } : {}
+          draining ? { Connection: "close" } : {},
         );
         return;
       }
@@ -365,7 +379,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
               defaultContact: p.defaultContact,
               stack: p.stack,
             },
-          ])
+          ]),
         );
         sendJson(res, 200, { options: STACK_OPTIONS, presets: PRESETS, packs });
         return;
@@ -409,8 +423,7 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
         if (body.mode !== undefined && body.mode !== "pack" && body.mode !== "stack") {
           throw new HttpError(400, 'Invalid mode: expected "pack" or "stack"');
         }
-        const usePack =
-          body.mode === "pack" || (body.mode === undefined && Boolean(body.pack));
+        const usePack = body.mode === "pack" || (body.mode === undefined && Boolean(body.pack));
         if (usePack && (typeof body.pack !== "string" || !body.pack.trim())) {
           throw new HttpError(400, "Missing or invalid business pack ID");
         }
@@ -432,13 +445,9 @@ export function createStudioServer(defaultOutDir = process.cwd(), options = {}) 
           : generateStackFiles({ ...body, projectName, ports: body.ports });
         let writtenTo = null;
         if (body.writeToDisk) {
-          writtenTo = await writeBundle(
-            defaultOutDir,
-            body.outDir,
-            projectName,
-            files,
-            { force: body.force === true || body.overwrite === true }
-          );
+          writtenTo = await writeBundle(defaultOutDir, body.outDir, projectName, files, {
+            force: body.force === true || body.overwrite === true,
+          });
         }
         sendJson(res, 200, { files, writtenTo });
         return;
@@ -478,7 +487,11 @@ export async function startStudioServer({
     await new Promise((resolve, reject) => {
       const onError = (err) => {
         server.off("listening", onListening);
-        reject(new Error(formatServerBindError(err, { host: "127.0.0.1", port, serviceName: "devstack-studio" })));
+        reject(
+          new Error(
+            formatServerBindError(err, { host: "127.0.0.1", port, serviceName: "devstack-studio" }),
+          ),
+        );
       };
       const onListening = () => {
         server.off("error", onError);
