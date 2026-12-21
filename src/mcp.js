@@ -383,7 +383,7 @@ async function executeMcpTool(name, args, options = {}) {
 /**
  * Pure JSON-RPC 2.0 MCP message handler for devstack-box.
  */
-export async function handleMcpMessage(raw, options = {}) {
+export async function handleMcpMessage(raw, context = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return err(null, -32600, "Invalid Request");
   }
@@ -413,12 +413,29 @@ export async function handleMcpMessage(raw, options = {}) {
     case "initialize":
       return ok(id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, logging: {} },
         serverInfo: { name: "devstack-box", version: "1.0.0" },
       });
 
     case "ping":
       return ok(id, {});
+
+    case "logging/setLevel": {
+      const validLevels = new Set([
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "critical",
+        "alert",
+        "emergency",
+      ]);
+      if (typeof params.level !== "string" || !validLevels.has(params.level)) {
+        return err(id, -32602, `Invalid log level: ${String(params.level)}`);
+      }
+      return ok(id, {});
+    }
 
     case "tools/list":
       return ok(id, { tools: DEVSTACK_MCP_TOOLS });
@@ -444,8 +461,24 @@ export async function handleMcpMessage(raw, options = {}) {
         return err(id, -32602, `Invalid arguments for ${toolName}: ${validationError}`);
       }
 
+      const meta =
+        typeof params._meta === "object" && params._meta !== null && !Array.isArray(params._meta)
+          ? params._meta
+          : undefined;
+      const rawToken = meta?.progressToken;
+      const progressToken =
+        typeof rawToken === "string" || (typeof rawToken === "number" && Number.isFinite(rawToken))
+          ? rawToken
+          : undefined;
+      const emitProgress = (progress, total, message) => {
+        if (progressToken === undefined || typeof context.emitProgress !== "function") return;
+        context.emitProgress({ progressToken, progress, total, message });
+      };
+
       try {
-        const result = await executeMcpTool(toolName, toolArgs, options);
+        emitProgress(0, 2, `Running ${toolName}`);
+        const result = await executeMcpTool(toolName, toolArgs, context);
+        emitProgress(2, 2, `Completed ${toolName}`);
         return ok(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           isError: false,
@@ -483,6 +516,13 @@ export async function startMcpStdioServer(options = {}) {
   );
   const handleMessage =
     typeof options.handleMessage === "function" ? options.handleMessage : handleMcpMessage;
+  const messageContext = {
+    emitProgress(progressParams) {
+      output.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: progressParams })}\n`
+      );
+    },
+  };
 
   const rl = createInterface({ input, crlfDelay: Infinity });
   let activeRequestPromise = Promise.resolve();
@@ -527,7 +567,7 @@ export async function startMcpStdioServer(options = {}) {
       let reply;
       let timer;
       const requestPromise = Promise.race([
-        Promise.resolve().then(() => handleMessage(parsed)),
+        Promise.resolve().then(() => handleMessage(parsed, messageContext)),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             const timeoutErr = new Error(
