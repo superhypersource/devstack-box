@@ -1,0 +1,26 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: superhypersource/.github/.github/workflows/reusable-release-v1.yml@main
+    with:
+      node-version: '22'
+      install-command: ''
+      cache-npm: false
+      test-command: 'npm test'
+      build-command: ''
+      package-tarball: true
+      tarball-smoke-command: './node_modules/.bin/devstack --help > /dev/null'
+      generate-provenance: true
