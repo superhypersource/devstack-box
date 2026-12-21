@@ -22,7 +22,7 @@ jobs:
       install-command: ''
       cache-npm: false
       test-command: 'npm test'
-      extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
+      extra-verify-command: 'node ./bin/devstack.js --help > /dev/null && node scripts/check-typography-floor.mjs'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
