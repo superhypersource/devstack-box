@@ -283,14 +283,14 @@ COPY package.json ./
 RUN npm install
 COPY . .
 EXPOSE 5000
-CMD ["npm", "start"]
+CMD ["npm", "run", "dev"]
 `,
     "backend/package.json": JSON.stringify(
       {
         name: `${projectName}-backend`,
         version: "0.1.0",
         type: "module",
-        scripts: { start: "node server.js" },
+        scripts: { dev: "node --watch server.js", start: "node server.js" },
         dependencies: { express: "^4.21.0", cors: "^2.8.5" },
       },
       null,
@@ -406,7 +406,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 EXPOSE 8100
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100", "--reload"]
 `,
     "ai-service/requirements.txt": `fastapi>=0.115.0
 uvicorn[standard]>=0.32.0

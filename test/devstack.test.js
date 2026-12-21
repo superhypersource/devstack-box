@@ -2650,3 +2650,157 @@ test("Browser Studio /api/catalog exposes defaultContact and /api/generate branc
     await fs.rm(tmpOut, { recursive: true, force: true });
   }
 });
+
+test("generateStackFiles emits develop.watch rules for buildable services and omits them for prebuilt image services", () => {
+  function extractServiceBlock(composeYaml, serviceName) {
+    const match = composeYaml.match(
+      new RegExp(`^  ${serviceName}:\\n([\\s\\S]*?)(?=\\n  [a-zA-Z0-9_-]+:\\n|\\nnetworks:\\n)`, "m")
+    );
+    assert.ok(match, `Expected service block "${serviceName}" in docker-compose.yml`);
+    return match[0];
+  }
+
+  // 1. Next.js + Express + Postgres + LangChain API
+  const nextExpressLangchain = generateStackFiles({
+    projectName: "watch-node-py",
+    frontend: "nextjs",
+    backend: "express",
+    database: "postgres",
+    ai: "langchain-api",
+  });
+  const compose1 = nextExpressLangchain["docker-compose.yml"];
+
+  const nextjsBlock = extractServiceBlock(compose1, "frontend");
+  assert.match(nextjsBlock, /volumes:\s*\n\s+- \.\/frontend:\/app\s*\n\s+- \/app\/node_modules/);
+  assert.match(
+    nextjsBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/frontend\s*\n\s+target: \/app\s*\n\s+ignore:\s*\n\s+- node_modules\/\s*\n\s+- \.next\/\s*\n\s+- action: rebuild\s*\n\s+path: \.\/frontend\/package\.json/
+  );
+
+  const expressBlock = extractServiceBlock(compose1, "backend");
+  assert.match(expressBlock, /volumes:\s*\n\s+- \.\/backend:\/app\s*\n\s+- \/app\/node_modules/);
+  assert.match(
+    expressBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/backend\s*\n\s+target: \/app\s*\n\s+ignore:\s*\n\s+- node_modules\/\s*\n\s+- action: rebuild\s*\n\s+path: \.\/backend\/package\.json/
+  );
+
+  const langchainBlock = extractServiceBlock(compose1, "ai-service");
+  assert.match(langchainBlock, /volumes:\s*\n\s+- \.\/ai-service:\/app/);
+  assert.match(
+    langchainBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/ai-service\s*\n\s+target: \/app\s*\n\s+ignore:\s*\n\s+- \.venv\/\s*\n\s+- __pycache__\/\s*\n\s+- action: rebuild\s*\n\s+path: \.\/ai-service\/requirements\.txt/
+  );
+
+  const postgresBlock = extractServiceBlock(compose1, "postgres");
+  assert.equal(postgresBlock.includes("develop:"), false, "postgres must not emit develop.watch");
+
+  // 2. Tailwind + FastAPI + MongoDB + Ollama
+  const tailwindFastapi = generateStackFiles({
+    projectName: "watch-tw-py",
+    frontend: "tailwind",
+    backend: "fastapi",
+    database: "mongodb",
+    ai: "ollama",
+  });
+  const compose2 = tailwindFastapi["docker-compose.yml"];
+
+  const tailwindBlock = extractServiceBlock(compose2, "frontend");
+  assert.match(
+    tailwindBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/frontend\s*\n\s+target: \/app\s*\n\s+ignore:\s*\n\s+- node_modules\/\s*\n\s+- action: rebuild\s*\n\s+path: \.\/frontend\/package\.json/
+  );
+
+  const fastapiBlock = extractServiceBlock(compose2, "backend");
+  assert.match(
+    fastapiBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/backend\s*\n\s+target: \/app\s*\n\s+ignore:\s*\n\s+- \.venv\/\s*\n\s+- __pycache__\/\s*\n\s+- action: rebuild\s*\n\s+path: \.\/backend\/requirements\.txt/
+  );
+
+  assert.equal(
+    extractServiceBlock(compose2, "mongodb").includes("develop:"),
+    false,
+    "mongodb must not emit develop.watch"
+  );
+  assert.equal(
+    extractServiceBlock(compose2, "ollama").includes("develop:"),
+    false,
+    "ollama must not emit develop.watch"
+  );
+
+  // 3. Bootstrap + Gin + Redis + ChromaDB
+  const bootstrapGin = generateStackFiles({
+    projectName: "watch-bs-go",
+    frontend: "bootstrap",
+    backend: "gin",
+    database: "redis",
+    ai: "chromadb",
+  });
+  const compose3 = bootstrapGin["docker-compose.yml"];
+
+  const bootstrapBlock = extractServiceBlock(compose3, "frontend");
+  assert.match(bootstrapBlock, /volumes:\s*\n\s+- \.\/frontend:\/usr\/share\/nginx\/html:ro/);
+  assert.match(
+    bootstrapBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: sync\s*\n\s+path: \.\/frontend\s*\n\s+target: \/usr\/share\/nginx\/html/
+  );
+
+  const ginBlock = extractServiceBlock(compose3, "backend");
+  assert.match(ginBlock, /volumes:\s*\n\s+- \.\/backend:\/app/);
+  assert.match(
+    ginBlock,
+    /develop:\s*\n\s+watch:\s*\n\s+- action: rebuild\s*\n\s+path: \.\/backend/
+  );
+  assert.equal(ginBlock.includes("action: sync"), false, "gin should rebuild rather than sync");
+
+  assert.equal(
+    extractServiceBlock(compose3, "redis").includes("develop:"),
+    false,
+    "redis must not emit develop.watch"
+  );
+  assert.equal(
+    extractServiceBlock(compose3, "chromadb").includes("develop:"),
+    false,
+    "chromadb must not emit develop.watch"
+  );
+});
+
+test("templates configure built-in reloaders for Express and LangChain API and README documents --watch", () => {
+  const expressLangchain = generateStackFiles({
+    projectName: "reload-app",
+    frontend: "tailwind",
+    backend: "express",
+    database: "postgres",
+    ai: "langchain-api",
+  });
+
+  // Express uses Node 22 built-in --watch via dev script and preserves start script
+  const expressPkg = JSON.parse(expressLangchain["backend/package.json"]);
+  assert.equal(expressPkg.scripts.dev, "node --watch server.js");
+  assert.equal(expressPkg.scripts.start, "node server.js");
+  assert.equal(expressPkg.devDependencies, undefined);
+  assert.match(expressLangchain["backend/Dockerfile"], /CMD \["npm", "run", "dev"\]/);
+
+  // LangChain API passes --reload to uvicorn matching FastAPI
+  assert.match(
+    expressLangchain["ai-service/Dockerfile"],
+    /CMD \["uvicorn", "app:app", "--host", "0\.0\.0\.0", "--port", "8100", "--reload"\]/
+  );
+
+  // README Quick Start documents docker compose up --watch alongside --build
+  const readme = expressLangchain["README.md"];
+  assert.match(readme, /## Quick Start[\s\S]*?docker compose up --watch/);
+  assert.match(readme, /## Quick Start[\s\S]*?docker compose up --build/);
+
+  // Gin remains dependency-free with static binary
+  const ginStack = generateStackFiles({
+    projectName: "gin-reload",
+    frontend: "none",
+    backend: "gin",
+    database: "none",
+    ai: "none",
+  });
+  assert.match(ginStack["backend/Dockerfile"], /RUN go build -o \/usr\/local\/bin\/server \./);
+  assert.match(ginStack["backend/Dockerfile"], /CMD \["\/usr\/local\/bin\/server"\]/);
+  assert.match(ginStack["README.md"], /docker compose up --watch/);
+});
+
