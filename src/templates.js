@@ -412,31 +412,256 @@ CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]
 uvicorn[standard]>=0.32.0
 langchain-core>=0.3.0
 `,
-    "ai-service/app.py": `import os
-from fastapi import FastAPI
+    "ai-service/app.py": `import json
+import os
+import urllib.error
+import urllib.request
+from typing import Any, Optional
+
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+try:
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from langchain_core.runnables import RunnableLambda
+except ImportError:  # pragma: no cover - allows bare-stdlib unit tests
+    class _BaseMessage:
+        def __init__(self, content: str):
+            self.content = content
+
+    class HumanMessage(_BaseMessage):
+        pass
+
+    class SystemMessage(_BaseMessage):
+        pass
+
+    class AIMessage(_BaseMessage):
+        pass
+
+    class RunnableLambda:
+        def __init__(self, func):
+            self._func = func
+
+        def invoke(self, value):
+            return self._func(value)
+
+
 app = FastAPI(title="${projectName} AI Service")
+
+PLACEHOLDER_KEYS = {
+    "",
+    "your-gemini-api-key",
+    "your-openai-api-key",
+    "changeme",
+    "replace-me",
+}
+
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-001"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OLLAMA_BASE_URL = "http://ollama:11434"
+DEFAULT_OLLAMA_MODEL = "llama3.2:1b"
 
 
 class PromptRequest(BaseModel):
     prompt: str
+    system_prompt: Optional[str] = None
+    temperature: float = 0.7
+
+
+class ProviderConfigError(RuntimeError):
+    """Raised when the selected AI_PROVIDER is missing required credentials or URL."""
+
+
+def _is_unconfigured(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in PLACEHOLDER_KEYS
+
+
+def _http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float = 45.0,
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:200]
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream AI provider returned HTTP {exc.code}: {detail}",
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Unable to reach upstream AI provider: {exc.reason}",
+        ) from exc
+
+
+def _call_gemini(messages: list[Any], temperature: float) -> dict[str, str]:
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if _is_unconfigured(api_key):
+        raise ProviderConfigError(
+            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in .env "
+            "or switch AI_PROVIDER to 'openai' or 'ollama'."
+        )
+    model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    base_url = (
+        os.getenv("GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com"
+    ).rstrip("/")
+    system_parts = [m.content for m in messages if isinstance(m, SystemMessage)]
+    user_parts = [m.content for m in messages if not isinstance(m, SystemMessage)]
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": [{"text": "\\n".join(user_parts)}]}],
+        "generationConfig": {"temperature": temperature},
+    }
+    if system_parts:
+        payload["systemInstruction"] = {
+            "parts": [{"text": "\\n\\n".join(system_parts)}]
+        }
+    data = _http_post_json(
+        f"{base_url}/v1beta/models/{model}:generateContent",
+        payload,
+        headers={"x-goog-api-key": api_key},
+    )
+    candidates = data.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") if candidates else []
+    reply = ((parts[0].get("text") if parts else "") or "").strip()
+    if not reply:
+        raise HTTPException(status_code=502, detail="Gemini returned an empty response.")
+    return {"reply": reply, "provider": "gemini", "model": model}
+
+
+def _call_openai(messages: list[Any], temperature: float) -> dict[str, str]:
+    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if _is_unconfigured(api_key):
+        raise ProviderConfigError(
+            "OPENAI_API_KEY is not configured. Set OPENAI_API_KEY in .env "
+            "or switch AI_PROVIDER to 'gemini' or 'ollama'."
+        )
+    model = (os.getenv("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
+    base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    openai_messages = [
+        {
+            "role": "system" if isinstance(m, SystemMessage) else "user",
+            "content": m.content,
+        }
+        for m in messages
+    ]
+    data = _http_post_json(
+        f"{base_url}/chat/completions",
+        {"model": model, "messages": openai_messages, "temperature": temperature},
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    choices = data.get("choices") or []
+    reply = ((choices[0].get("message") or {}).get("content") if choices else "") or ""
+    reply = reply.strip()
+    if not reply:
+        raise HTTPException(status_code=502, detail="OpenAI returned an empty response.")
+    return {"reply": reply, "provider": "openai", "model": data.get("model") or model}
+
+
+def _call_ollama(messages: list[Any], temperature: float) -> dict[str, str]:
+    base_url = (os.getenv("OLLAMA_BASE_URL") or "").strip().rstrip("/")
+    if not base_url:
+        raise ProviderConfigError(
+            "OLLAMA_BASE_URL is not configured. Set OLLAMA_BASE_URL in .env "
+            f"(for example {DEFAULT_OLLAMA_BASE_URL}) and ensure Ollama is running."
+        )
+    model = (os.getenv("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
+    ollama_messages = [
+        {
+            "role": "system" if isinstance(m, SystemMessage) else "user",
+            "content": m.content,
+        }
+        for m in messages
+    ]
+    data = _http_post_json(
+        f"{base_url}/api/chat",
+        {
+            "model": model,
+            "messages": ollama_messages,
+            "stream": False,
+            "options": {"temperature": temperature},
+        },
+        headers={},
+    )
+    reply = ((data.get("message") or {}).get("content") or data.get("response") or "").strip()
+    if not reply:
+        raise HTTPException(status_code=502, detail="Ollama returned an empty response.")
+    return {"reply": reply, "provider": "ollama", "model": data.get("model") or model}
+
+
+def _build_chain(provider: str, temperature: float) -> RunnableLambda:
+    adapters = {
+        "gemini": _call_gemini,
+        "openai": _call_openai,
+        "ollama": _call_ollama,
+    }
+    adapter = adapters.get(provider)
+    if adapter is None:
+        raise ProviderConfigError(
+            f"Unsupported AI_PROVIDER '{provider}'. Set AI_PROVIDER in .env to one of: gemini, openai, ollama."
+        )
+    return RunnableLambda(lambda msgs: adapter(msgs, temperature))
+
+
+def dispatch_chat(prompt: str, system_prompt: Optional[str] = None, temperature: float = 0.7) -> dict[str, str]:
+    provider = (os.getenv("AI_PROVIDER") or "gemini").strip().lower()
+    messages: list[Any] = []
+    if system_prompt and system_prompt.strip():
+        messages.append(SystemMessage(content=system_prompt.strip()))
+    messages.append(HumanMessage(content=prompt))
+
+    chain = _build_chain(provider, temperature)
+    result = chain.invoke(messages)
+    ai_message = AIMessage(content=result["reply"])
+    return {
+        "reply": ai_message.content,
+        "provider": result["provider"],
+        "model": result["model"],
+    }
 
 
 @app.get("/health")
 def health():
+    provider = (os.getenv("AI_PROVIDER") or "gemini").strip().lower()
+    configured = (
+        not _is_unconfigured(os.getenv("GEMINI_API_KEY"))
+        if provider == "gemini"
+        else not _is_unconfigured(os.getenv("OPENAI_API_KEY"))
+        if provider == "openai"
+        else bool((os.getenv("OLLAMA_BASE_URL") or "").strip())
+        if provider == "ollama"
+        else False
+    )
     return {
         "status": "ok",
-        "model_provider": os.getenv("AI_PROVIDER", "gemini"),
+        "model_provider": provider,
+        "configured": configured,
     }
 
 
 @app.post("/chat")
 def chat(body: PromptRequest):
-    return {
-        "reply": f"AI service received: {body.prompt}",
-        "note": "Wire GEMINI_API_KEY, OPENAI_API_KEY, or Ollama URL in .env",
-    }
+    if not body.prompt or not body.prompt.strip():
+        raise HTTPException(status_code=422, detail="Prompt must be a non-empty string.")
+    try:
+        return dispatch_chat(
+            prompt=body.prompt,
+            system_prompt=body.system_prompt,
+            temperature=body.temperature,
+        )
+    except ProviderConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 `,
   }),
 };
