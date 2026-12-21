@@ -7,6 +7,17 @@
     <title>DevStack Studio — Container & AI Stack Builder</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
+      :root {
+        --shs-color-accent-focus: #38bdf8;
+      }
+
+      /* Shared SHS focus-visible ring contract (WCAG 2.2 AA) */
+      :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible,
+      .shs-focus-ring:focus-visible {
+        outline: 2px solid var(--shs-color-accent-focus);
+        outline-offset: 2px;
+      }
+
       .code-scroll::-webkit-scrollbar {
         height: 6px;
         width: 6px;
@@ -72,7 +83,7 @@
         <div id="panel-idea" class="space-y-3">
           <label class="block text-xs font-medium text-slate-300">Describe your app idea (English / Hinglish)</label>
           <textarea id="idea-input" rows="3" placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus:border-sky-500 focus:outline-none"></textarea>
+            class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus-visible:border-sky-400"></textarea>
           <button id="plan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Plan &amp; Generate Container Stack
           </button>
@@ -97,23 +108,23 @@
           <div id="custom-stack-panel" class="space-y-3">
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="preset-select">Quick Preset</label>
-              <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="preset-select" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="sel-frontend">Frontend</label>
-              <select id="sel-frontend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="sel-frontend" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="sel-backend">Backend</label>
-              <select id="sel-backend" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="sel-backend" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="sel-database">Database</label>
-              <select id="sel-database" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="sel-database" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="sel-ai">AI Layer</label>
-              <select id="sel-ai" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="sel-ai" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
           </div>
 
@@ -121,19 +132,19 @@
           <div id="business-pack-panel" class="hidden space-y-4">
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="pack-select">Business Pack (White-Label)</label>
-              <select id="pack-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
+              <select id="pack-select" class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400"></select>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs text-slate-400 mb-1" for="brand-name">Business Brand Name</label>
                 <input id="brand-name" type="text" placeholder="e.g. Sharma Health Clinic"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none" />
+                  class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400" />
               </div>
               <div>
                 <label class="block text-xs text-slate-400 mb-1" for="contact-phone">Contact / Phone</label>
                 <input id="contact-phone" type="text" placeholder="e.g. +91-98000-00001"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none" />
+                  class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus-visible:border-sky-400" />
               </div>
             </div>
 
@@ -206,7 +217,7 @@
         <div id="panel-scan" class="hidden space-y-3">
           <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
           <input id="scan-path" type="text" placeholder="./my-project or owner/repo"
-            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
+            class="shs-focus-ring w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus-visible:border-sky-400" />
           <button id="scan-btn" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
             Scan Repo &amp; Build Bundle
           </button>
