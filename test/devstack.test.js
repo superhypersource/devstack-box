@@ -687,6 +687,41 @@ test("devstack-box MCP server handles initialize, ping, notifications, errors, t
   const initRes = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize" });
   assert.equal(initRes.result.protocolVersion, "2025-03-26");
   assert.equal(initRes.result.serverInfo.name, "devstack-box");
+  assert.ok(initRes.result.capabilities.logging, "initialize advertises logging capability");
+
+  const setLevelRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "logging/setLevel",
+    params: { level: "info" },
+  });
+  assert.deepEqual(setLevelRes, { jsonrpc: "2.0", id: 11, result: {} });
+  const badLevelRes = await handleMcpMessage({
+    jsonrpc: "2.0",
+    id: 12,
+    method: "logging/setLevel",
+    params: { level: "loud" },
+  });
+  assert.equal(badLevelRes.error.code, -32602);
+
+  const progressEvents = [];
+  const progressCallRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: {
+        name: "devstack_plan_idea",
+        arguments: { idea: "Offline Hindi clinic doctor AI" },
+        _meta: { progressToken: "tok-1" },
+      },
+    },
+    { emitProgress: (p) => progressEvents.push(p) }
+  );
+  assert.equal(progressCallRes.result.isError, false);
+  assert.equal(progressEvents.length, 2);
+  assert.equal(progressEvents[0].progressToken, "tok-1");
+  assert.equal(progressEvents[1].progress, 2);
 
   const pingRes = await handleMcpMessage({ jsonrpc: "2.0", id: "ping-1", method: "ping" });
   assert.deepEqual(pingRes, { jsonrpc: "2.0", id: "ping-1", result: {} });
