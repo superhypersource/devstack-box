@@ -62,14 +62,14 @@
     <main class="grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-73px)]">
       <!-- Left Controls -->
       <section class="lg:col-span-5 border-r border-slate-800 p-5 space-y-5 overflow-y-auto">
-        <div class="flex gap-2 border-b border-slate-800 pb-3">
-          <button data-tab="idea" class="tab-btn rounded-lg bg-sky-500 text-slate-950 px-3 py-1.5 text-xs font-semibold">Idea Mode</button>
-          <button data-tab="custom" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Stack Builder</button>
-          <button data-tab="scan" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Repo Scanner</button>
+        <div id="workspace-tabs" role="tablist" aria-label="Workspace modes" class="flex gap-2 border-b border-slate-800 pb-3">
+          <button id="tab-idea" type="button" role="tab" aria-selected="true" aria-controls="panel-idea" tabindex="0" data-tab="idea" class="tab-btn rounded-lg bg-sky-500 text-slate-950 px-3 py-1.5 text-xs font-semibold">Idea Mode</button>
+          <button id="tab-custom" type="button" role="tab" aria-selected="false" aria-controls="panel-custom" tabindex="-1" data-tab="custom" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Stack Builder</button>
+          <button id="tab-scan" type="button" role="tab" aria-selected="false" aria-controls="panel-scan" tabindex="-1" data-tab="scan" class="tab-btn rounded-lg bg-slate-800 text-slate-300 px-3 py-1.5 text-xs font-semibold">Repo Scanner</button>
         </div>
 
         <!-- Idea Panel -->
-        <div id="panel-idea" class="space-y-3">
+        <div id="panel-idea" role="tabpanel" aria-labelledby="tab-idea" tabindex="0" class="space-y-3">
           <label class="block text-xs font-medium text-slate-300">Describe your app idea (English / Hinglish)</label>
           <textarea id="idea-input" rows="3" placeholder="e.g. Offline private Hindi doctor advisor AI with local LLM"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white focus:border-sky-500 focus:outline-none"></textarea>
@@ -80,21 +80,21 @@
         </div>
 
         <!-- Custom Builder Panel -->
-        <div id="panel-custom" class="hidden space-y-4">
+        <div id="panel-custom" role="tabpanel" aria-labelledby="tab-custom" tabindex="0" class="hidden space-y-4">
           <!-- Two-button mode switch -->
-          <div aria-label="Stack Configuration Mode" class="grid grid-cols-2 p-1 rounded-lg bg-slate-900 border border-slate-800" role="tablist">
-            <button id="mode-custom-btn" type="button" role="tab" aria-selected="true"
+          <div id="builder-mode-tabs" aria-label="Stack Configuration Mode" class="grid grid-cols-2 p-1 rounded-lg bg-slate-900 border border-slate-800" role="tablist">
+            <button id="mode-custom-btn" type="button" role="tab" aria-selected="true" aria-controls="custom-stack-panel" tabindex="0"
               class="mode-switch-btn py-1.5 px-3 rounded-md text-xs font-semibold bg-sky-500 text-slate-950 transition-colors">
               Custom Stack
             </button>
-            <button id="mode-pack-btn" type="button" role="tab" aria-selected="false"
+            <button id="mode-pack-btn" type="button" role="tab" aria-selected="false" aria-controls="business-pack-panel" tabindex="-1"
               class="mode-switch-btn py-1.5 px-3 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors">
               Business Pack
             </button>
           </div>
 
           <!-- Custom Stack Mode Fields (full-width vertical layout) -->
-          <div id="custom-stack-panel" class="space-y-3">
+          <div id="custom-stack-panel" role="tabpanel" aria-labelledby="mode-custom-btn" tabindex="0" class="space-y-3">
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="preset-select">Quick Preset</label>
               <select id="preset-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
@@ -118,7 +118,7 @@
           </div>
 
           <!-- Business Pack Mode Fields -->
-          <div id="business-pack-panel" class="hidden space-y-4">
+          <div id="business-pack-panel" role="tabpanel" aria-labelledby="mode-pack-btn" tabindex="0" class="hidden space-y-4">
             <div>
               <label class="block text-xs text-slate-400 mb-1" for="pack-select">Business Pack (White-Label)</label>
               <select id="pack-select" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"></select>
@@ -203,7 +203,7 @@
         </div>
 
         <!-- Repo Scanner Panel -->
-        <div id="panel-scan" class="hidden space-y-3">
+        <div id="panel-scan" role="tabpanel" aria-labelledby="tab-scan" tabindex="0" class="hidden space-y-3">
           <label class="block text-xs font-medium text-slate-300">Local Path or GitHub URL / owner/repo</label>
           <input id="scan-path" type="text" placeholder="./my-project or owner/repo"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none" />
@@ -234,7 +234,7 @@
           <label class="block text-xs text-slate-400" for="project-name">Project Name</label>
           <input id="project-name" type="text" value="my-devstack"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" />
-          <p id="status-msg" class="text-xs text-emerald-400 min-h-[1rem]"></p>
+          <p id="status-msg" role="status" aria-live="polite" aria-atomic="true" class="text-xs text-emerald-400 min-h-[1rem]"></p>
         </div>
       </section>
 
@@ -268,6 +268,205 @@
     </main>
 
     <script>
+// BEGIN SYNCED aria-widgets.js
+/* Generated by @superhypersource/tokens from .github/design/aria-widgets.contract.json — DO NOT EDIT DIRECTLY */
+/* License: MIT */
+(function initShsAriaWidgets(globalScope) {
+  'use strict';
+
+  var boundTablists = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function getTabs(tablist) {
+    if (!tablist || typeof tablist.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+  }
+
+  function isDisabled(el) {
+    return Boolean(el && (el.disabled || el.getAttribute('aria-disabled') === 'true'));
+  }
+
+  function selectTab(tablist, activeTab, options) {
+    var opts = options || {};
+    var tabs = getTabs(tablist);
+    if (!tabs.length) return;
+
+    var target = activeTab || tabs.find(function (t) { return t.getAttribute('aria-selected') === 'true'; }) || tabs[0];
+
+    for (var i = 0; i < tabs.length; i += 1) {
+      var tab = tabs[i];
+      var selected = tab === target;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.setAttribute('tabindex', selected ? '0' : '-1');
+
+      if (opts.managePanels) {
+        var panelId = tab.getAttribute('aria-controls');
+        var panel = panelId && typeof document !== 'undefined' ? document.getElementById(panelId) : null;
+        if (panel) {
+          panel.setAttribute('role', 'tabpanel');
+          if (tab.id) panel.setAttribute('aria-labelledby', tab.id);
+          if (opts.hiddenClass) {
+            panel.classList.toggle(opts.hiddenClass, !selected);
+          } else {
+            panel.hidden = !selected;
+          }
+        }
+      }
+    }
+
+    if (target && opts.sharedPanelId && typeof document !== 'undefined') {
+      var sharedPanel = document.getElementById(opts.sharedPanelId);
+      if (sharedPanel) {
+        sharedPanel.setAttribute('role', 'tabpanel');
+        if (target.id) sharedPanel.setAttribute('aria-labelledby', target.id);
+      }
+    }
+
+    if (target && opts.focus && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
+  function initTabs(tablist, options) {
+    if (!tablist) return null;
+    var opts = options || {};
+    tablist.setAttribute('role', 'tablist');
+    var orientation = opts.orientation === 'vertical' ? 'vertical' : 'horizontal';
+    if (orientation === 'vertical') {
+      tablist.setAttribute('aria-orientation', 'vertical');
+    }
+
+    var state = boundTablists ? boundTablists.get(tablist) : tablist.__shsAriaTabsState;
+    if (state) {
+      state.opts = opts;
+      selectTab(tablist, opts.activeTab || null, opts);
+      return state.controller;
+    }
+
+    var entry = { opts: opts, controller: null };
+
+    function handleKeyDown(event) {
+      var currentOpts = entry.opts || {};
+      var tabs = getTabs(tablist);
+      if (!tabs.length) return;
+
+      var enabledTabs = tabs.filter(function (t) { return !isDisabled(t); });
+      if (!enabledTabs.length) return;
+
+      var activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      var currentIndex = enabledTabs.indexOf(event.target);
+      if (currentIndex === -1 && activeEl) {
+        currentIndex = enabledTabs.indexOf(activeEl);
+      }
+      if (currentIndex === -1) return;
+
+      var prevKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
+      var nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
+      var nextIndex = -1;
+
+      if (event.key === nextKey) {
+        nextIndex = (currentIndex + 1) % enabledTabs.length;
+      } else if (event.key === prevKey) {
+        nextIndex = (currentIndex - 1 + enabledTabs.length) % enabledTabs.length;
+      } else if (event.key === 'Home') {
+        nextIndex = 0;
+      } else if (event.key === 'End') {
+        nextIndex = enabledTabs.length - 1;
+      } else {
+        return;
+      }
+
+      event.preventDefault();
+      var nextTab = enabledTabs[nextIndex];
+      selectTab(tablist, nextTab, Object.assign({}, currentOpts, { focus: true }));
+      if (typeof currentOpts.onSelect === 'function') {
+        currentOpts.onSelect(nextTab, nextIndex);
+      } else if (typeof nextTab.click === 'function') {
+        nextTab.click();
+      }
+    }
+
+    tablist.addEventListener('keydown', handleKeyDown);
+
+    var controller = {
+      sync: function sync(activeTab) {
+        selectTab(tablist, activeTab || null, entry.opts);
+      },
+      selectTab: function activate(tab, extraOpts) {
+        selectTab(tablist, tab, Object.assign({}, entry.opts, extraOpts || {}));
+      },
+      destroy: function destroy() {
+        tablist.removeEventListener('keydown', handleKeyDown);
+        if (boundTablists) {
+          boundTablists.delete(tablist);
+        } else {
+          delete tablist.__shsAriaTabsState;
+        }
+      },
+    };
+
+    entry.controller = controller;
+    if (boundTablists) {
+      boundTablists.set(tablist, entry);
+    } else {
+      tablist.__shsAriaTabsState = entry;
+    }
+
+    selectTab(tablist, opts.activeTab || null, opts);
+    return controller;
+  }
+
+  function setTogglePressed(button, pressed) {
+    if (!button) return;
+    button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+  }
+
+  function initToggleButton(button, options) {
+    if (!button) return null;
+    var opts = options || {};
+    var initial = typeof opts.pressed === 'boolean'
+      ? opts.pressed
+      : button.getAttribute('aria-pressed') === 'true';
+    setTogglePressed(button, initial);
+    return {
+      setPressed: function setPressed(next) {
+        setTogglePressed(button, next);
+      },
+    };
+  }
+
+  function initLiveRegion(element, options) {
+    if (!element) return null;
+    var opts = options || {};
+    var politeness = opts.politeness || 'polite';
+    var atomic = opts.atomic === undefined ? true : Boolean(opts.atomic);
+    element.setAttribute('role', 'status');
+    element.setAttribute('aria-live', politeness);
+    element.setAttribute('aria-atomic', atomic ? 'true' : 'false');
+    return {
+      announce: function announce(message) {
+        element.textContent = message == null ? '' : String(message);
+      },
+    };
+  }
+
+  function announceStatus(element, message, options) {
+    if (!element) return;
+    initLiveRegion(element, options);
+    element.textContent = message == null ? '' : String(message);
+  }
+
+  globalScope.SHS_ARIA = {
+    version: '1.0.0',
+    initTabs: initTabs,
+    selectTab: selectTab,
+    initToggleButton: initToggleButton,
+    setTogglePressed: setTogglePressed,
+    initLiveRegion: initLiveRegion,
+    announceStatus: announceStatus,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+// END SYNCED aria-widgets.js
+
       let currentFiles = {};
       let activeFile = null;
       let catalogData = null;
@@ -317,16 +516,29 @@
         document.getElementById("pack-summary-ai").textContent = getOptionLabel("ai", pack.stack.ai);
       }
 
+      const builderModeTabsController = window.SHS_ARIA
+        ? window.SHS_ARIA.initTabs(document.getElementById("builder-mode-tabs"), {
+            managePanels: true,
+            hiddenClass: "hidden",
+          })
+        : null;
+
       function setBuilderModeUI(mode) {
         builderMode = mode === "pack" ? "pack" : "custom";
         const isPack = builderMode === "pack";
-        document.getElementById("custom-stack-panel").classList.toggle("hidden", isPack);
-        document.getElementById("business-pack-panel").classList.toggle("hidden", !isPack);
-
         const customBtn = document.getElementById("mode-custom-btn");
         const packBtn = document.getElementById("mode-pack-btn");
-        customBtn.setAttribute("aria-selected", String(!isPack));
-        packBtn.setAttribute("aria-selected", String(isPack));
+
+        if (builderModeTabsController) {
+          builderModeTabsController.selectTab(isPack ? packBtn : customBtn);
+        } else {
+          document.getElementById("custom-stack-panel").classList.toggle("hidden", isPack);
+          document.getElementById("business-pack-panel").classList.toggle("hidden", !isPack);
+          customBtn.setAttribute("aria-selected", String(!isPack));
+          packBtn.setAttribute("aria-selected", String(isPack));
+          customBtn.setAttribute("tabindex", isPack ? "-1" : "0");
+          packBtn.setAttribute("tabindex", isPack ? "0" : "-1");
+        }
 
         customBtn.className =
           "mode-switch-btn py-1.5 px-3 rounded-md text-xs transition-colors " +
@@ -379,9 +591,20 @@
         return true;
       }
 
+      const statusLiveRegion = window.SHS_ARIA
+        ? window.SHS_ARIA.initLiveRegion(document.getElementById("status-msg"), {
+            politeness: "polite",
+            atomic: true,
+          })
+        : null;
+
       function setStatus(msg, isError = false) {
         const el = document.getElementById("status-msg");
-        el.textContent = msg;
+        if (statusLiveRegion) {
+          statusLiveRegion.announce(msg);
+        } else {
+          el.textContent = msg;
+        }
         el.className = "text-xs min-h-[1rem] " + (isError ? "text-rose-400" : "text-emerald-400");
       }
 
@@ -601,16 +824,32 @@
         return data;
       }
 
-      document.querySelectorAll(".tab-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const tab = btn.dataset.tab;
+      function activateWorkspaceTab(btn) {
+        const tab = btn.dataset.tab;
+        if (workspaceTabsController) {
+          workspaceTabsController.selectTab(btn);
+        } else {
           ["idea", "custom", "scan"].forEach((t) => {
             document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
           });
-          document.querySelectorAll(".tab-btn").forEach((b) => {
-            b.className = "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
-              (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
-          });
+        }
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.className = "tab-btn rounded-lg px-3 py-1.5 text-xs font-semibold " +
+            (b.dataset.tab === tab ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300");
+        });
+      }
+
+      const workspaceTabsController = window.SHS_ARIA
+        ? window.SHS_ARIA.initTabs(document.getElementById("workspace-tabs"), {
+            managePanels: true,
+            hiddenClass: "hidden",
+            onSelect: (btn) => activateWorkspaceTab(btn),
+          })
+        : null;
+
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activateWorkspaceTab(btn);
         });
       });
 
