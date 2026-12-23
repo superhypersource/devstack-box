@@ -9,7 +9,14 @@
   "scripts": {
     "start": "node ./bin/devstack.js",
     "mcp": "node ./bin/devstack.js --mcp",
+    "build:css": "node ./scripts/build-css.mjs",
     "test": "node --test"
+  },
+  "dependencies": {
+    "@superhypersource/tokens": "^1.0.0"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
   },
   "engines": {
     "node": ">=20.0.0"

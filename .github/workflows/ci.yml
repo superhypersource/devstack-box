@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,10 +20,17 @@ jobs:
     uses: superhypersource/.github/.github/workflows/reusable-node-ci-v1.yml@main
     with:
       node-version: '22'
-      install-command: ''
-      cache-npm: false
+      install-command: 'npm ci'
+      cache-npm: true
+      read-github-packages: true
       test-command: 'npm test'
+      build-command: 'npm run build:css'
       extra-verify-command: 'node ./bin/devstack.js --help > /dev/null'
+
+  token-compliance:
+    uses: superhypersource/.github/.github/workflows/reusable-tokens-v1.yml@main
+    with:
+      allowlist-paths: 'src/studio-ui.css,site/styles.css'
 
   security-hygiene:
     uses: superhypersource/.github/.github/workflows/reusable-security-hygiene-v1.yml@main
